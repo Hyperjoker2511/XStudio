@@ -1,0 +1,730 @@
+import { useEffect, useRef, useState } from 'react';
+import { TopBar } from './components/TopBar';
+import { EasyWizard, type WizardStep } from './components/EasyWizard';
+import { PowerPipeline } from './components/PowerPipeline';
+import { BrowserPane } from './components/BrowserPane';
+import { BottomDrawer, type DrawerTab } from './components/BottomDrawer';
+import { DoctorModal } from './components/DoctorModal';
+import { CommandPalette, type PaletteAction } from './components/CommandPalette';
+import { SavedSitesModal, type SavedSiteEntry } from './components/SavedSitesModal';
+import { createStarterBlueprint } from './lib/presets';
+import { isTauriEnv, listenEvent, studioApi } from './lib/tauri';
+import type {
+  Blueprint,
+  BuildResult,
+  CapturedRequest,
+  CookieEntry,
+  FeedPage,
+  HealthReport,
+  MediaDetails,
+  MediaEntry,
+  PickedElement,
+  RepoServerStatus,
+  RepoStatus,
+  SiteDetectionReport,
+  ToolchainReport,
+  VideoSource,
+} from './types/blueprint';
+
+const SAVED_SITES_KEY = 'xstudio.savedBlueprints.v1';
+
+function loadSavedSites(): SavedSiteEntry[] {
+  try {
+    const raw = localStorage.getItem(SAVED_SITES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function App() {
+  const [savedSites, setSavedSites] = useState<SavedSiteEntry[]>(() => loadSavedSites());
+  const [blueprint, setBlueprint] = useState<Blueprint>(() => {
+    const existing = loadSavedSites();
+    return existing[0]?.blueprint ?? createStarterBlueprint('anime');
+  });
+  const [mode, setMode] = useState<'easy' | 'power'>('easy');
+  const [wizardStep, setWizardStep] = useState<WizardStep>(1);
+  const [lowRamMode, setLowRamMode] = useState(true);
+
+  const [browserActive, setBrowserActive] = useState(false);
+  const [browserUrl, setBrowserUrl] = useState(() => blueprint.meta.baseUrl || 'https://anime.example.com');
+  const [navigateRequest, setNavigateRequest] = useState<{ url: string; seq: number } | null>(null);
+  const [pickerField, setPickerField] = useState<string | null>(null);
+  const [cookies, setCookies] = useState<CookieEntry[]>([]);
+  const [isSyncingCookies, setIsSyncingCookies] = useState(false);
+
+  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>('preview');
+  const [capturedRequests, setCapturedRequests] = useState<CapturedRequest[]>([]);
+
+  const [isTesting, setIsTesting] = useState(false);
+  const [healthReport, setHealthReport] = useState<HealthReport | null>(null);
+  const [previewFeed, setPreviewFeed] = useState<FeedPage | null>(null);
+  const [previewDetails, setPreviewDetails] = useState<MediaDetails | null>(null);
+  const [previewEntries, setPreviewEntries] = useState<MediaEntry[] | null>(null);
+  const [previewVideos, setPreviewVideos] = useState<{
+    servers: Array<{ name: string; url: string }>;
+    videos: VideoSource[];
+  } | null>(null);
+  const [previewPages, setPreviewPages] = useState<Array<{ index: number; imageUrl: string }> | null>(
+    null,
+  );
+  const [previewNovel, setPreviewNovel] = useState<{ html: string; text: string } | null>(null);
+
+  const [toolchain, setToolchain] = useState<ToolchainReport | null>(null);
+  const [doctorOpen, setDoctorOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [isBuilding, setIsBuilding] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const [buildLogs, setBuildLogs] = useState<string[]>([]);
+  const [buildResult, setBuildResult] = useState<BuildResult | null>(null);
+  const [isDetecting, setIsDetecting] = useState(false);
+  const [detectionReport, setDetectionReport] = useState<SiteDetectionReport | null>(null);
+  const [repoStatus, setRepoStatus] = useState<RepoStatus | null>(null);
+  const [repoServerStatus, setRepoServerStatus] = useState<RepoServerStatus | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const refreshRepoStatus = () => {
+    studioApi
+      .getRepoStatus()
+      .then(setRepoStatus)
+      .catch(() => {});
+  };
+
+  // Auto-save active blueprint into Saved Sites library
+  useEffect(() => {
+    if (!blueprint.meta.id) return;
+    setSavedSites((prev) => {
+      const entry: SavedSiteEntry = {
+        id: blueprint.meta.id,
+        updatedAt: new Date().toISOString(),
+        blueprint,
+      };
+      const filtered = prev.filter((s) => s.id !== blueprint.meta.id);
+      const next = [entry, ...filtered].slice(0, 40);
+      try {
+        localStorage.setItem(SAVED_SITES_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  }, [blueprint]);
+
+  // Check toolchain, repository status, and LAN server on startup
+  useEffect(() => {
+    studioApi
+      .checkToolchain()
+      .then(setToolchain)
+      .catch(() => {});
+    refreshRepoStatus();
+    if (isTauriEnv()) {
+      studioApi
+        .getRepoServerStatus()
+        .then(setRepoServerStatus)
+        .catch(() => {});
+    }
+  }, []);
+
+  // Global Ctrl+K shortcut for Command Palette
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      } else if (e.key === 'Escape') {
+        setPaletteOpen(false);
+        setDoctorOpen(false);
+        setLibraryOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Subscribe to WebView2 element picker, network sniffer, and navigation events
+  useEffect(() => {
+    let unlistenPick = () => {};
+    let unlistenNet = () => {};
+    let unlistenNav = () => {};
+
+    listenEvent<PickedElement>('studio://element-picked', (picked) => {
+      applyPickedElement(picked);
+      setPickerField(null);
+    }).then((fn) => {
+      unlistenPick = fn;
+    });
+
+    listenEvent<CapturedRequest>('studio://network-captured', (req) => {
+      setCapturedRequests((prev) => [req, ...prev].slice(0, 120));
+    }).then((fn) => {
+      unlistenNet = fn;
+    });
+
+    listenEvent<string>('studio://browser-navigated', (url) => {
+      setBrowserUrl(url);
+    }).then((fn) => {
+      unlistenNav = fn;
+    });
+
+    return () => {
+      unlistenPick();
+      unlistenNet();
+      unlistenNav();
+    };
+  }, [blueprint]);
+
+  const applyPickedElement = (picked: PickedElement) => {
+    const bp = structuredClone(blueprint);
+    const f = picked.targetField;
+    const attr = picked.suggestedAttr;
+    const spec = {
+      selector: picked.selector,
+      attr,
+      transforms:
+        attr === 'href' || attr === 'src' || attr === 'data-src|src'
+          ? [{ op: 'prepend_base' as const }]
+          : [{ op: 'trim' as const }],
+    };
+
+    if (f === 'feeds.popular.card' && bp.feeds.popular) {
+      const ext = bp.feeds.popular.pipeline.find((p) => p.type === 'extract_html');
+      if (ext && ext.type === 'extract_html') ext.itemSelector = picked.listSelector || picked.selector;
+    } else if (f === 'feeds.popular.title' && bp.feeds.popular) {
+      bp.feeds.popular.fields.title = spec;
+    } else if (f === 'feeds.popular.url' && bp.feeds.popular) {
+      bp.feeds.popular.fields.url = { ...spec, attr: 'href' };
+    } else if (f === 'feeds.popular.cover' && bp.feeds.popular) {
+      bp.feeds.popular.fields.cover = { ...spec, attr: 'data-src|src' };
+    } else if (f === 'details.title') {
+      bp.details.fields.title = spec;
+    } else if (f === 'details.cover') {
+      bp.details.fields.cover = { ...spec, attr: 'data-src|src' };
+    } else if (f === 'details.synopsis') {
+      bp.details.fields.synopsis = { ...spec, all: true, joinWith: '\n\n' };
+    } else if (f === 'details.genres') {
+      bp.details.fields.genres = { ...spec, all: true };
+    } else if (f === 'details.status') {
+      bp.details.fields.status = spec;
+    } else if (f === 'details.author') {
+      bp.details.fields.author = spec;
+    } else if (f === 'entries.item') {
+      const ext = bp.entries.pipeline.find((p) => p.type === 'extract_html');
+      if (ext && ext.type === 'extract_html') ext.itemSelector = picked.listSelector || picked.selector;
+    } else if (f === 'entries.name') {
+      bp.entries.fields.name = spec;
+    } else if (f === 'entries.url') {
+      bp.entries.fields.url = { ...spec, attr: 'href' };
+    } else if (f === 'entries.number') {
+      bp.entries.fields.number = { ...spec, transforms: [{ op: 'extract_number' }] };
+    } else if (f === 'entries.date') {
+      bp.entries.fields.date = spec;
+    } else if (f === 'anime.server' && bp.content.anime) {
+      const ext = bp.content.anime.serverPipeline.find((p) => p.type === 'extract_html');
+      if (ext && ext.type === 'extract_html') ext.itemSelector = picked.listSelector || picked.selector;
+    } else if (f === 'anime.serverName' && bp.content.anime?.serverFields) {
+      bp.content.anime.serverFields.name = spec;
+    } else if (f === 'anime.serverUrl' && bp.content.anime?.serverFields) {
+      bp.content.anime.serverFields.url = spec;
+    } else if (f === 'manga.page' && bp.content.manga) {
+      bp.content.manga.imageUrl = { ...spec, attr: 'data-src|src' };
+    } else if (f === 'novel.content' && bp.content.novel) {
+      bp.content.novel.contentSelector = picked.selector;
+    }
+    setBlueprint(bp);
+  };
+
+  const handleStartPick = async (fieldKey: string) => {
+    const next = pickerField === fieldKey ? null : fieldKey;
+    setPickerField(next);
+    if (isTauriEnv() && browserActive) {
+      await studioApi.setPickerMode(Boolean(next), next || '').catch(() => {});
+    }
+  };
+
+  const handleSyncCookies = async () => {
+    if (!isTauriEnv() || !browserActive) return;
+    setIsSyncingCookies(true);
+    try {
+      const res = await studioApi.syncBrowserSession(browserUrl || blueprint.meta.baseUrl);
+      setCookies(res.cookies);
+      if (res.userAgent) {
+        setBlueprint((prev) => ({
+          ...prev,
+          http: { ...prev.http, userAgent: res.userAgent },
+        }));
+      }
+    } finally {
+      setIsSyncingCookies(false);
+    }
+  };
+
+  const handleTestStage = async (
+    stage: 'popular' | 'latest' | 'search' | 'details' | 'entries' | 'content',
+    target?: string,
+  ) => {
+    setIsTesting(true);
+    setDrawerOpen(true);
+    setDrawerTab('preview');
+    try {
+      const res = await studioApi.previewStage(blueprint, stage, target || null, 1, cookies);
+      if (stage === 'popular' || stage === 'latest' || stage === 'search') {
+        setPreviewFeed(res as FeedPage);
+      } else if (stage === 'details') {
+        setPreviewDetails(res as MediaDetails);
+      } else if (stage === 'entries') {
+        setPreviewEntries(res as MediaEntry[]);
+      } else if (stage === 'content') {
+        if (blueprint.meta.mediaType === 'anime') {
+          setPreviewVideos(res as { servers: Array<{ name: string; url: string }>; videos: VideoSource[] });
+        } else if (blueprint.meta.mediaType === 'manga') {
+          setPreviewPages(res as Array<{ index: number; imageUrl: string }>);
+        } else {
+          setPreviewNovel(res as { html: string; text: string });
+        }
+      }
+    } catch (err) {
+      setDrawerTab('logs');
+      setBuildLogs((prev) => [...prev, `[Preview Error] ${String(err)}`]);
+    } finally {
+      setIsTesting(false);
+    }
+  };
+
+  const handleRunHealthCheck = async () => {
+    setIsTesting(true);
+    try {
+      const report = await studioApi.runHealthCheck(blueprint, 'one', cookies);
+      setHealthReport(report);
+    } catch (err) {
+      setDrawerOpen(true);
+      setDrawerTab('logs');
+      setBuildLogs((prev) => [...prev, `[Health Check Error] ${String(err)}`]);
+    } finally {
+      setIsTesting(false);
+    }
+  };
+
+  const handleBuild = async () => {
+    // 4GB Low-RAM PC optimization: hibernate embedded WebView2 before spawning Gradle JVM
+    if (lowRamMode && browserActive && isTauriEnv()) {
+      await studioApi.closeTargetBrowser().catch(() => {});
+      setBrowserActive(false);
+      setPickerField(null);
+    }
+    setIsBuilding(true);
+    setDrawerOpen(true);
+    setDrawerTab('logs');
+    const target = blueprint.meta.targetFormats[0] || 'aniyomi_apk';
+    setBuildLogs([`Starting ${target} build for ${blueprint.meta.name}...`]);
+    try {
+      const res = await studioApi.buildExtension(blueprint, target, true);
+      setBuildResult(res);
+      setBuildLogs(res.logs);
+      refreshRepoStatus();
+    } catch (err) {
+      setBuildLogs((prev) => [...prev, `[Build Failed] ${String(err)}`]);
+    } finally {
+      setIsBuilding(false);
+    }
+  };
+
+  const handleAutoDetect = async () => {
+    const targetUrl = browserUrl || blueprint.meta.baseUrl;
+    if (!targetUrl) return;
+    setIsDetecting(true);
+    try {
+      if (!isTauriEnv()) {
+        setDetectionReport({
+          siteTitle: blueprint.meta.name || 'Target Site',
+          lang: blueprint.meta.lang || 'en',
+          architecture: 'HTML Card Grid (Preview)',
+          suggestedMediaType: blueprint.meta.mediaType,
+          challengeDetected: false,
+          hasNextData: false,
+          matchedCardsCount: 12,
+          popularSelector: '.anime-card, .film_list-wrap .flw-item',
+          titleSelector: 'h3, .title, a',
+          urlSelector: 'a',
+          coverSelector: 'img',
+          nextPageSelector: "a[rel='next'], a.next-page",
+          searchUrlTemplate: `${blueprint.meta.baseUrl.replace(/\/$/, '')}/search?q={{query}}`,
+          hints: ['Run in the Tauri desktop app to scan live target websites with your synced cookies.'],
+        });
+        return;
+      }
+      const rep = await studioApi.autoDetectSite(targetUrl, blueprint.http.userAgent || null, cookies);
+      setDetectionReport(rep);
+    } catch (err) {
+      setDrawerOpen(true);
+      setDrawerTab('logs');
+      setBuildLogs((prev) => [...prev, `[Auto-Detect Error] ${String(err)}`]);
+    } finally {
+      setIsDetecting(false);
+    }
+  };
+
+  const handleApplyDetection = (rep: SiteDetectionReport) => {
+    const bp =
+      rep.suggestedMediaType !== blueprint.meta.mediaType
+        ? createStarterBlueprint(rep.suggestedMediaType)
+        : structuredClone(blueprint);
+    bp.meta.baseUrl = blueprint.meta.baseUrl;
+    bp.http = structuredClone(blueprint.http);
+    const cleanSlug =
+      rep.siteTitle
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '')
+        .slice(0, 18) || 'customsite';
+    bp.meta.name = rep.siteTitle.split('|')[0].split('-')[0].trim().slice(0, 32) || bp.meta.name;
+    bp.meta.lang = rep.lang || bp.meta.lang;
+    bp.meta.id =
+      rep.suggestedMediaType === 'anime'
+        ? `eu.kanade.tachiyomi.animeextension.${bp.meta.lang}.${cleanSlug}`
+        : rep.suggestedMediaType === 'manga'
+        ? `eu.kanade.tachiyomi.extension.${bp.meta.lang}.${cleanSlug}`
+        : `org.aniyomistudio.novel.${bp.meta.lang}.${cleanSlug}`;
+
+    if (bp.feeds.popular && rep.popularSelector) {
+      const ext = bp.feeds.popular.pipeline.find((p) => p.type === 'extract_html');
+      if (ext && ext.type === 'extract_html') {
+        ext.itemSelector = rep.popularSelector;
+      }
+      bp.feeds.popular.fields.title = {
+        selector: rep.titleSelector || 'a',
+        transforms: [{ op: 'trim' }],
+      };
+      bp.feeds.popular.fields.url = {
+        selector: rep.urlSelector || 'a',
+        attr: 'href',
+        transforms: [{ op: 'prepend_base' }],
+      };
+      if (rep.coverSelector) {
+        bp.feeds.popular.fields.cover = {
+          selector: rep.coverSelector,
+          attr: 'data-src|src',
+          transforms: [{ op: 'prepend_base' }],
+        };
+      }
+      if (rep.nextPageSelector) {
+        bp.feeds.popular.hasNextSelector = rep.nextPageSelector;
+      }
+    }
+    if (bp.feeds.search && rep.searchUrlTemplate) {
+      const req = bp.feeds.search.pipeline.find((p) => p.type === 'http_request');
+      if (req && req.type === 'http_request') {
+        req.method = 'GET';
+        req.url = rep.searchUrlTemplate;
+      }
+      if (rep.popularSelector) {
+        const sext = bp.feeds.search.pipeline.find((p) => p.type === 'extract_html');
+        if (sext && sext.type === 'extract_html') {
+          sext.itemSelector = rep.popularSelector;
+        }
+        bp.feeds.search.fields = structuredClone(bp.feeds.popular!.fields);
+      }
+    }
+    setBlueprint(bp);
+    setWizardStep(2);
+  };
+
+  const handleRemoveRepoEntry = async (pkgOrId: string) => {
+    if (!isTauriEnv()) return;
+    const next = await studioApi.removeRepoEntry(pkgOrId).catch(() => null);
+    if (next) setRepoStatus(next);
+  };
+
+  const handleCopyRepoIndex = async (kind: 'apk' | 'plugins') => {
+    if (!isTauriEnv()) return;
+    const raw = await studioApi.readRepoIndexJson(kind).catch(() => '[]');
+    navigator.clipboard.writeText(raw);
+    setBuildLogs((prev) => [
+      ...prev,
+      `Copied ${kind === 'apk' ? 'index.min.json' : 'plugins.min.json'} to clipboard.`,
+    ]);
+  };
+
+  const handleExportSource = async () => {
+    setIsExporting(true);
+    setDrawerOpen(true);
+    setDrawerTab('logs');
+    const target = blueprint.meta.targetFormats[0] || 'aniyomi_apk';
+    try {
+      if (!isTauriEnv()) {
+        const res = await studioApi.generateCodePreview(blueprint, target).catch(() => null);
+        setBuildLogs((prev) => [
+          ...prev,
+          res
+            ? `[Export Preview] Generated ${Object.keys(res.files).length} source file(s). Run desktop XStudio to write folder & icons.`
+            : '[Export Preview] Run inside desktop XStudio to export the full Kotlin/Gradle project or JS plugin folder.',
+        ]);
+        return;
+      }
+      const res = await studioApi.exportGeneratedSource(blueprint, target);
+      setBuildLogs((prev) => [
+        ...prev,
+        `[Source Exported] ${res.fileCount} ${res.kind.toUpperCase()} file(s) written to: ${res.exportDir}`,
+      ]);
+      await studioApi.openFolder(res.exportDir).catch(() => {});
+    } catch (err) {
+      setBuildLogs((prev) => [...prev, `[Source Export Failed] ${String(err)}`]);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleToggleRepoServer = async () => {
+    if (!isTauriEnv()) return;
+    try {
+      const next = repoServerStatus?.running
+        ? await studioApi.stopRepoServer()
+        : await studioApi.startRepoServer(8787);
+      setRepoServerStatus(next);
+      if (next.running) {
+        setBuildLogs((prev) => [
+          ...prev,
+          `[Wi-Fi Repo Live] Add ${next.aniyomiRepoUrl} in Aniyomi/Kuukiyomi/Mihon (or ${next.lnreaderRepoUrl} in LNReader).`,
+        ]);
+      } else {
+        setBuildLogs((prev) => [...prev, '[Wi-Fi Repo Stopped]']);
+      }
+    } catch (err) {
+      setBuildLogs((prev) => [...prev, `[Wi-Fi Repo Error] ${String(err)}`]);
+    }
+  };
+
+  const handleOpenRepoFolder = async () => {
+    if (!isTauriEnv() || !repoStatus?.repoDir) return;
+    await studioApi.openFolder(repoStatus.repoDir).catch(() => {});
+  };
+
+  const handleDeleteSavedSite = (id: string) => {
+    setSavedSites((prev) => {
+      const next = prev.filter((s) => s.id !== id);
+      try {
+        localStorage.setItem(SAVED_SITES_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      return next;
+    });
+  };
+
+  const handleAdbInstall = async () => {
+    if (!buildResult) return;
+    setDrawerOpen(true);
+    setDrawerTab('logs');
+    try {
+      const msg = await studioApi.adbInstall(buildResult.artifactPath);
+      setBuildLogs((prev) => [...prev, `[ADB Install] ${msg}`]);
+    } catch (err) {
+      setBuildLogs((prev) => [...prev, `[ADB Error] ${String(err)}`]);
+    }
+  };
+
+  const handleImportRequest = (req: CapturedRequest) => {
+    const bp = structuredClone(blueprint);
+    const step = {
+      type: 'http_request' as const,
+      method: (req.method === 'POST' ? 'POST' : 'GET') as 'GET' | 'POST',
+      url: req.url,
+      headers: req.headers,
+      saveAs: 'api_resp',
+    };
+    if (wizardStep <= 2 && bp.feeds.popular) {
+      bp.feeds.popular.pipeline = [step, ...bp.feeds.popular.pipeline.slice(1)];
+    } else if (wizardStep === 3) {
+      bp.details.pipeline = [step];
+    } else if (wizardStep === 4) {
+      bp.entries.pipeline = [step, ...bp.entries.pipeline.slice(1)];
+    } else if (wizardStep === 5 && bp.content.anime) {
+      bp.content.anime.videoPipeline = [step, ...bp.content.anime.videoPipeline];
+    }
+    setBlueprint(bp);
+  };
+
+  const handleExportBlueprint = () => {
+    const blob = new Blob([JSON.stringify(blueprint, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${blueprint.meta.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.aniyomi-bp.json`;
+    a.click();
+  };
+
+  const paletteActions: PaletteAction[] = [
+    { id: 'easy', label: 'Switch to Easy 5-Step Wizard', run: () => setMode('easy') },
+    { id: 'power', label: 'Switch to Power Pipeline Mode', run: () => setMode('power') },
+    { id: 'health', label: 'Run Full Health Check', hint: 'Test all stages', run: handleRunHealthCheck },
+    { id: 'build', label: 'Build & Sign Extension', hint: 'APK / JS', run: handleBuild },
+    { id: 'doctor', label: 'Open Toolchain Doctor', run: () => setDoctorOpen(true) },
+    { id: 'preset-anime', label: 'New Anime Blueprint Preset', run: () => setBlueprint(createStarterBlueprint('anime')) },
+    { id: 'preset-manga', label: 'New Manga Blueprint Preset', run: () => setBlueprint(createStarterBlueprint('manga')) },
+    { id: 'preset-novel', label: 'New Novel Blueprint Preset', run: () => setBlueprint(createStarterBlueprint('novel')) },
+  ];
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#090B10] text-slate-100">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".json"
+        className="hidden"
+        onChange={async (e) => {
+          const f = e.target.files?.[0];
+          if (!f) return;
+          try {
+            const parsed = JSON.parse(await f.text()) as Blueprint;
+            setBlueprint(parsed);
+            setBrowserUrl(parsed.meta.baseUrl);
+          } catch (err) {
+            setBuildLogs([`Invalid blueprint JSON: ${String(err)}`]);
+          }
+        }}
+      />
+
+      <TopBar
+        name={blueprint.meta.name}
+        mediaType={blueprint.meta.mediaType}
+        mode={mode}
+        onModeChange={setMode}
+        lowRamMode={lowRamMode}
+        onToggleLowRam={() => setLowRamMode((v) => !v)}
+        toolchain={toolchain}
+        onOpenDoctor={() => setDoctorOpen(true)}
+        onOpenPalette={() => setPaletteOpen(true)}
+        savedCount={savedSites.length}
+        onOpenLibrary={() => setLibraryOpen(true)}
+        onImportBlueprint={() => fileInputRef.current?.click()}
+        onExportBlueprint={handleExportBlueprint}
+        onBuild={handleBuild}
+        isBuilding={isBuilding}
+      />
+
+      <main className="flex flex-1 min-h-0">
+        {/* Left Studio Panel */}
+        <aside className="flex w-[440px] xl:w-[490px] shrink-0 flex-col border-r border-white/10 bg-[#0D1018]">
+          {mode === 'easy' ? (
+            <EasyWizard
+              blueprint={blueprint}
+              onChange={setBlueprint}
+              step={wizardStep}
+              onStepChange={setWizardStep}
+              pickerField={pickerField}
+              onStartPick={handleStartPick}
+              onOpenUrlInBrowser={(u) => {
+                setBrowserUrl(u);
+                setNavigateRequest({ url: u, seq: Date.now() });
+              }}
+              onAutoDetect={handleAutoDetect}
+              isDetecting={isDetecting}
+              detectionReport={detectionReport}
+              onApplyDetection={handleApplyDetection}
+              onTestStage={handleTestStage}
+              onRunHealthCheck={handleRunHealthCheck}
+              healthReport={healthReport}
+              isTesting={isTesting}
+              onBuild={handleBuild}
+              isBuilding={isBuilding}
+              onExportSource={handleExportSource}
+              isExporting={isExporting}
+              buildResult={buildResult}
+              onAdbInstall={handleAdbInstall}
+            />
+          ) : (
+            <PowerPipeline blueprint={blueprint} onChange={setBlueprint} />
+          )}
+        </aside>
+
+        {/* Right: Embedded WebView2 + Bottom Drawer */}
+        <section className="flex flex-1 flex-col min-w-0 min-h-0">
+          <BrowserPane
+            baseUrl={blueprint.meta.baseUrl}
+            currentUrl={browserUrl}
+            onUrlChange={setBrowserUrl}
+            browserActive={browserActive}
+            onSetBrowserActive={setBrowserActive}
+            pickerField={pickerField}
+            onStopPicker={() => handleStartPick(pickerField || '')}
+            cookiesCount={cookies.length}
+            onSyncCookies={handleSyncCookies}
+            isSyncingCookies={isSyncingCookies}
+            hideNativeWebview={doctorOpen || paletteOpen || libraryOpen}
+            navigateRequest={navigateRequest}
+          />
+
+          <BottomDrawer
+            open={drawerOpen}
+            onToggleOpen={() => setDrawerOpen((v) => !v)}
+            tab={drawerTab}
+            onTabChange={setDrawerTab}
+            capturedRequests={capturedRequests}
+            onClearRequests={() => setCapturedRequests([])}
+            onImportRequest={handleImportRequest}
+            previewFeed={previewFeed}
+            previewDetails={previewDetails}
+            previewEntries={previewEntries}
+            previewVideos={previewVideos}
+            previewPages={previewPages}
+            previewNovel={previewNovel}
+            onPreviewSeries={(url) => {
+              setBrowserUrl(url);
+              handleTestStage('details', url);
+            }}
+            onPreviewEntry={(url) => {
+              setBrowserUrl(url);
+              handleTestStage('content', url);
+            }}
+            buildLogs={buildLogs}
+            buildResult={buildResult}
+            repoStatus={repoStatus}
+            onRefreshRepo={refreshRepoStatus}
+            onRemoveRepoEntry={handleRemoveRepoEntry}
+            onCopyRepoIndex={handleCopyRepoIndex}
+            repoServerStatus={repoServerStatus}
+            onToggleRepoServer={handleToggleRepoServer}
+            onOpenRepoFolder={handleOpenRepoFolder}
+          />
+        </section>
+      </main>
+
+      <SavedSitesModal
+        open={libraryOpen}
+        sites={savedSites}
+        activeId={blueprint.meta.id}
+        onSelect={(bp) => {
+          setBlueprint(bp);
+          setBrowserUrl(bp.meta.baseUrl);
+          setHealthReport(null);
+          setDetectionReport(null);
+        }}
+        onNew={(mediaType) => {
+          const fresh = createStarterBlueprint(mediaType);
+          fresh.meta.id = `${fresh.meta.id}${Date.now().toString().slice(-4)}`;
+          setBlueprint(fresh);
+          setBrowserUrl(fresh.meta.baseUrl);
+          setWizardStep(1);
+        }}
+        onDelete={handleDeleteSavedSite}
+        onClose={() => setLibraryOpen(false)}
+      />
+
+      <DoctorModal
+        open={doctorOpen}
+        report={toolchain}
+        onRefresh={() => studioApi.checkToolchain().then(setToolchain).catch(() => {})}
+        onClose={() => setDoctorOpen(false)}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        actions={paletteActions}
+      />
+    </div>
+  );
+}

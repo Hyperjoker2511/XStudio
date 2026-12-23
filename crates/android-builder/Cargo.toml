@@ -1,0 +1,15 @@
+[package]
+name = "aniyomi-android-builder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Toolchain doctor, Android icon generator, Gradle APK builder, signer, and ADB installer"
+
+[dependencies]
+aniyomi-blueprint = { path = "../blueprint" }
+aniyomi-codegen = { path = "../codegen" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+image.workspace = true
+which.workspace = true

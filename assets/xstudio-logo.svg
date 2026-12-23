@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="50%" stop-color="#1E1B4B"/>
+      <stop offset="100%" stop-color="#090D16"/>
+    </linearGradient>
+    <linearGradient id="xglow" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="55%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#A855F7"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#bg)" stroke="url(#xglow)" stroke-width="10"/>
+  <path d="M138 142 L212 142 L256 206 L300 142 L374 142 L292 256 L378 370 L302 370 L256 304 L210 370 L134 370 L220 256 Z" fill="url(#xglow)"/>
+  <circle cx="386" cy="126" r="20" fill="#22D3EE"/>
+  <path d="M386 98 L392 120 L414 126 L392 132 L386 154 L380 132 L358 126 L380 120 Z" fill="#ECFEFF"/>
+</svg>

@@ -1,0 +1,12 @@
+[package]
+name = "aniyomi-blueprint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Declarative Blueprint schema and validator for Aniyomi/Mihon/Novel extensions"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+url.workspace = true

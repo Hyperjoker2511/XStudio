@@ -1,0 +1,24 @@
+# Rust & Cargo build outputs
+/target/
+/src-tauri/target/
+**/target/
+**/*.rs.bk
+
+# Frontend dependencies & build artifacts
+node_modules/
+/ui/dist/
+/dist/
+*.tsbuildinfo
+
+# Keystores & local signing/export outputs
+*.jks
+*.keystore
+*.apk
+/exported-apk-source/
+*.tar.gz
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

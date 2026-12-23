@@ -1,0 +1,16 @@
+[package]
+name = "aniyomi-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CLI validator, code generator, APK builder, and live test runner for Aniyomi Studio"
+
+[dependencies]
+aniyomi-blueprint = { path = "../blueprint" }
+aniyomi-engine = { path = "../engine" }
+aniyomi-codegen = { path = "../codegen" }
+aniyomi-android-builder = { path = "../android-builder" }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
