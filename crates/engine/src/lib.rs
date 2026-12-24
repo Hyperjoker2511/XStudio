@@ -411,4 +411,61 @@ mod tests {
         assert!(guard.challenge_detected);
         assert!(friendly_stage_hint("popular", "HTTP 403 Forbidden").contains("Sync"));
     }
+
+    #[test]
+    fn site_auto_detect_extracts_details_entries_and_content() {
+        let details_html = r#"
+            <html>
+              <body>
+                <h1 class="anime-title">Solo Leveling</h1>
+                <img class="poster" src="/covers/sl.jpg" />
+                <div class="synopsis">A weak hunter rises through the Shadow Monarch system.</div>
+                <div class="genres"><a>Action</a><a>Fantasy</a></div>
+                <span class="status">Ongoing</span>
+                <ul class="episode-list">
+                  <li><a href="/watch/sl-1">Episode 1</a></li>
+                  <li><a href="/watch/sl-2">Episode 2</a></li>
+                </ul>
+                <button class="server-btn" data-embed="/embed/1">VidStream</button>
+              </body>
+            </html>
+        "#;
+        let rep = detect_from_html("https://anime.example/anime/sl", details_html, 200);
+        assert_eq!(rep.details_title_selector.as_deref(), Some("h1.anime-title"));
+        assert_eq!(rep.details_cover_selector.as_deref(), Some("img.poster"));
+        assert_eq!(rep.details_synopsis_selector.as_deref(), Some(".synopsis"));
+        assert_eq!(rep.details_genres_selector.as_deref(), Some(".genres a"));
+        assert_eq!(rep.details_status_selector.as_deref(), Some(".status"));
+        assert_eq!(rep.entries_item_selector.as_deref(), Some(".episode-list li"));
+        assert_eq!(rep.entries_name_selector.as_deref(), Some("a"));
+        assert_eq!(rep.entries_url_selector.as_deref(), Some("a"));
+        assert_eq!(rep.entries_count, 2);
+        assert_eq!(rep.anime_server_selector.as_deref(), Some(".server-btn"));
+
+        let novel_html = r#"
+            <html><body>
+              <div id="chapter-content">
+                <p>First paragraph of a long fantasy chapter that introduces the world and characters clearly.</p>
+                <p>Second paragraph continues the story with rich narrative prose and dialogue across the scene.</p>
+              </div>
+            </body></html>
+        "#;
+        let novel_rep = detect_from_html("https://novel.example/ch/1", novel_html, 200);
+        assert_eq!(novel_rep.novel_content_selector.as_deref(), Some("#chapter-content"));
+
+        let home_html = r#"
+            <html><body>
+              <div class="film_list-wrap">
+                <div class="flw-item"><a href="/anime/first-show"><img src="/1.jpg" /><h3>First</h3></a></div>
+                <div class="flw-item"><a href="/anime/second-show"><img src="/2.jpg" /><h3>Second</h3></a></div>
+                <div class="flw-item"><a href="/anime/third-show"><img src="/3.jpg" /><h3>Third</h3></a></div>
+              </div>
+            </body></html>
+        "#;
+        let home_rep = detect_from_html("https://anime.example/home", home_html, 200);
+        assert_eq!(
+            home_rep.sample_item_url.as_deref(),
+            Some("https://anime.example/anime/first-show")
+        );
+    }
 }

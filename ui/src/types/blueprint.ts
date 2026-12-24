@@ -344,6 +344,19 @@ export interface SiteDetectionReport {
   coverSelector?: string;
   nextPageSelector?: string;
   searchUrlTemplate?: string;
+  detailsTitleSelector?: string;
+  detailsCoverSelector?: string;
+  detailsSynopsisSelector?: string;
+  detailsGenresSelector?: string;
+  detailsStatusSelector?: string;
+  entriesItemSelector?: string;
+  entriesNameSelector?: string;
+  entriesUrlSelector?: string;
+  entriesCount?: number;
+  novelContentSelector?: string;
+  mangaPageSelector?: string;
+  animeServerSelector?: string;
+  sampleItemUrl?: string;
   hints: string[];
 }
 

@@ -15,9 +15,15 @@ aniyomi-codegen = { path = "../crates/codegen" }
 aniyomi-android-builder = { path = "../crates/android-builder" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs"] }
 tauri = { version = "2", features = ["unstable"] }
 url = "2"
 urlencoding = "2"
 
 [workspace]
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

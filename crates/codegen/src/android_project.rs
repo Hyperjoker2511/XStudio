@@ -48,7 +48,7 @@ pub fn generate_android_project(
     };
 
     let nsfw_val = if bp.meta.nsfw { "1" } else { "0" };
-    let app_label = escape_xml(&format!("Aniyomi: {}", bp.meta.name));
+    let app_label = escape_xml(&format!("XStudio: {}", bp.meta.name));
 
     files.insert(
         "settings.gradle.kts".into(),
@@ -66,7 +66,7 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "AniyomiStudioExtension"
+rootProject.name = "XStudioExtension"
 include(":app", ":stubs")
 "#
         .into(),
@@ -86,7 +86,7 @@ include(":app", ":stubs")
     files.insert(
         "gradle.properties".into(),
         format!(
-            "org.gradle.jvmargs=-Xmx1024m -XX:MaxMetaspaceSize=384m -XX:+UseSerialGC -Dfile.encoding=UTF-8\norg.gradle.workers.max=2\nandroid.useAndroidX=true\nandroid.nonTransitiveRClass=true\nandroid.suppressUnsupportedCompileSdk={compile_sdk}\n"
+            "org.gradle.jvmargs=-Xmx1024m -XX:MaxMetaspaceSize=384m -XX:+UseSerialGC -Dfile.encoding=UTF-8\norg.gradle.workers.max=2\norg.gradle.caching=true\norg.gradle.parallel=true\nandroid.useAndroidX=true\nandroid.nonTransitiveRClass=true\nandroid.suppressUnsupportedCompileSdk={compile_sdk}\n"
         ),
     );
 

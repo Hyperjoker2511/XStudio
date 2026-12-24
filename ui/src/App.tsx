@@ -86,6 +86,8 @@ export function App() {
   const [isDetecting, setIsDetecting] = useState(false);
   const [detectError, setDetectError] = useState<string | null>(null);
   const [detectionReport, setDetectionReport] = useState<SiteDetectionReport | null>(null);
+  const [testTargetUrl, setTestTargetUrl] = useState('');
+  const [autoFillingStage, setAutoFillingStage] = useState<'details' | 'entries' | 'content' | null>(null);
   const [repoStatus, setRepoStatus] = useState<RepoStatus | null>(null);
   const [repoServerStatus, setRepoServerStatus] = useState<RepoServerStatus | null>(null);
 
@@ -98,24 +100,27 @@ export function App() {
       .catch(() => {});
   };
 
-  // Auto-save active blueprint into Saved Sites library
+  // Auto-save active blueprint into Saved Sites library (debounced for 4 GB RAM & keystroke speed)
   useEffect(() => {
     if (!blueprint.meta.id) return;
-    setSavedSites((prev) => {
-      const entry: SavedSiteEntry = {
-        id: blueprint.meta.id,
-        updatedAt: new Date().toISOString(),
-        blueprint,
-      };
-      const filtered = prev.filter((s) => s.id !== blueprint.meta.id);
-      const next = [entry, ...filtered].slice(0, 40);
-      try {
-        localStorage.setItem(SAVED_SITES_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore storage quota errors
-      }
-      return next;
-    });
+    const timer = window.setTimeout(() => {
+      setSavedSites((prev) => {
+        const entry: SavedSiteEntry = {
+          id: blueprint.meta.id,
+          updatedAt: new Date().toISOString(),
+          blueprint,
+        };
+        const filtered = prev.filter((s) => s.id !== blueprint.meta.id);
+        const next = [entry, ...filtered].slice(0, 40);
+        try {
+          localStorage.setItem(SAVED_SITES_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota errors
+        }
+        return next;
+      });
+    }, 500);
+    return () => window.clearTimeout(timer);
   }, [blueprint]);
 
   // Check toolchain, repository status, and LAN server on startup
@@ -149,14 +154,79 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // Subscribe to WebView2 element picker, network sniffer, and navigation events
+  const applyPickedElement = (picked: PickedElement) => {
+    const f = picked.targetField;
+    const attr = picked.suggestedAttr;
+    const spec = {
+      selector: picked.selector,
+      attr,
+      transforms:
+        attr === 'href' || attr === 'src' || attr === 'data-src|src'
+          ? [{ op: 'prepend_base' as const }]
+          : [{ op: 'trim' as const }],
+    };
+
+    setBlueprint((currentBp) => {
+      const bp = structuredClone(currentBp);
+      if (f === 'feeds.popular.card' && bp.feeds.popular) {
+        const ext = bp.feeds.popular.pipeline.find((p) => p.type === 'extract_html');
+        if (ext && ext.type === 'extract_html') ext.itemSelector = picked.listSelector || picked.selector;
+      } else if (f === 'feeds.popular.title' && bp.feeds.popular) {
+        bp.feeds.popular.fields.title = spec;
+      } else if (f === 'feeds.popular.url' && bp.feeds.popular) {
+        bp.feeds.popular.fields.url = { ...spec, attr: 'href' };
+      } else if (f === 'feeds.popular.cover' && bp.feeds.popular) {
+        bp.feeds.popular.fields.cover = { ...spec, attr: 'data-src|src' };
+      } else if (f === 'details.title') {
+        bp.details.fields.title = spec;
+      } else if (f === 'details.cover') {
+        bp.details.fields.cover = { ...spec, attr: 'data-src|src' };
+      } else if (f === 'details.synopsis') {
+        bp.details.fields.synopsis = { ...spec, all: true, joinWith: '\n\n' };
+      } else if (f === 'details.genres') {
+        bp.details.fields.genres = { ...spec, all: true };
+      } else if (f === 'details.status') {
+        bp.details.fields.status = spec;
+      } else if (f === 'details.author') {
+        bp.details.fields.author = spec;
+      } else if (f === 'entries.item') {
+        const ext = bp.entries.pipeline.find((p) => p.type === 'extract_html');
+        if (ext && ext.type === 'extract_html') ext.itemSelector = picked.listSelector || picked.selector;
+      } else if (f === 'entries.name') {
+        bp.entries.fields.name = spec;
+      } else if (f === 'entries.url') {
+        bp.entries.fields.url = { ...spec, attr: 'href' };
+      } else if (f === 'entries.number') {
+        bp.entries.fields.number = { ...spec, transforms: [{ op: 'extract_number' }] };
+      } else if (f === 'entries.date') {
+        bp.entries.fields.date = spec;
+      } else if (f === 'anime.server' && bp.content.anime) {
+        const ext = bp.content.anime.serverPipeline.find((p) => p.type === 'extract_html');
+        if (ext && ext.type === 'extract_html') ext.itemSelector = picked.listSelector || picked.selector;
+      } else if (f === 'anime.serverName' && bp.content.anime?.serverFields) {
+        bp.content.anime.serverFields.name = spec;
+      } else if (f === 'anime.serverUrl' && bp.content.anime?.serverFields) {
+        bp.content.anime.serverFields.url = spec;
+      } else if (f === 'manga.page' && bp.content.manga) {
+        bp.content.manga.imageUrl = { ...spec, attr: 'data-src|src' };
+      } else if (f === 'novel.content' && bp.content.novel) {
+        bp.content.novel.contentSelector = picked.selector;
+      }
+      return bp;
+    });
+  };
+
+  const applyPickedRef = useRef(applyPickedElement);
+  applyPickedRef.current = applyPickedElement;
+
+  // Subscribe once to WebView2 element picker, network sniffer, and navigation events
   useEffect(() => {
     let unlistenPick = () => {};
     let unlistenNet = () => {};
     let unlistenNav = () => {};
 
     listenEvent<PickedElement>('studio://element-picked', (picked) => {
-      applyPickedElement(picked);
+      applyPickedRef.current(picked);
       setPickerField(null);
     }).then((fn) => {
       unlistenPick = fn;
@@ -170,6 +240,14 @@ export function App() {
 
     listenEvent<string>('studio://browser-navigated', (url) => {
       setBrowserUrl(url);
+      try {
+        const u = new URL(url);
+        if (u.protocol.startsWith('http') && u.pathname && u.pathname !== '/') {
+          setTestTargetUrl(url);
+        }
+      } catch {
+        // ignore invalid navigation URLs
+      }
     }).then((fn) => {
       unlistenNav = fn;
     });
@@ -179,67 +257,7 @@ export function App() {
       unlistenNet();
       unlistenNav();
     };
-  }, [blueprint]);
-
-  const applyPickedElement = (picked: PickedElement) => {
-    const bp = structuredClone(blueprint);
-    const f = picked.targetField;
-    const attr = picked.suggestedAttr;
-    const spec = {
-      selector: picked.selector,
-      attr,
-      transforms:
-        attr === 'href' || attr === 'src' || attr === 'data-src|src'
-          ? [{ op: 'prepend_base' as const }]
-          : [{ op: 'trim' as const }],
-    };
-
-    if (f === 'feeds.popular.card' && bp.feeds.popular) {
-      const ext = bp.feeds.popular.pipeline.find((p) => p.type === 'extract_html');
-      if (ext && ext.type === 'extract_html') ext.itemSelector = picked.listSelector || picked.selector;
-    } else if (f === 'feeds.popular.title' && bp.feeds.popular) {
-      bp.feeds.popular.fields.title = spec;
-    } else if (f === 'feeds.popular.url' && bp.feeds.popular) {
-      bp.feeds.popular.fields.url = { ...spec, attr: 'href' };
-    } else if (f === 'feeds.popular.cover' && bp.feeds.popular) {
-      bp.feeds.popular.fields.cover = { ...spec, attr: 'data-src|src' };
-    } else if (f === 'details.title') {
-      bp.details.fields.title = spec;
-    } else if (f === 'details.cover') {
-      bp.details.fields.cover = { ...spec, attr: 'data-src|src' };
-    } else if (f === 'details.synopsis') {
-      bp.details.fields.synopsis = { ...spec, all: true, joinWith: '\n\n' };
-    } else if (f === 'details.genres') {
-      bp.details.fields.genres = { ...spec, all: true };
-    } else if (f === 'details.status') {
-      bp.details.fields.status = spec;
-    } else if (f === 'details.author') {
-      bp.details.fields.author = spec;
-    } else if (f === 'entries.item') {
-      const ext = bp.entries.pipeline.find((p) => p.type === 'extract_html');
-      if (ext && ext.type === 'extract_html') ext.itemSelector = picked.listSelector || picked.selector;
-    } else if (f === 'entries.name') {
-      bp.entries.fields.name = spec;
-    } else if (f === 'entries.url') {
-      bp.entries.fields.url = { ...spec, attr: 'href' };
-    } else if (f === 'entries.number') {
-      bp.entries.fields.number = { ...spec, transforms: [{ op: 'extract_number' }] };
-    } else if (f === 'entries.date') {
-      bp.entries.fields.date = spec;
-    } else if (f === 'anime.server' && bp.content.anime) {
-      const ext = bp.content.anime.serverPipeline.find((p) => p.type === 'extract_html');
-      if (ext && ext.type === 'extract_html') ext.itemSelector = picked.listSelector || picked.selector;
-    } else if (f === 'anime.serverName' && bp.content.anime?.serverFields) {
-      bp.content.anime.serverFields.name = spec;
-    } else if (f === 'anime.serverUrl' && bp.content.anime?.serverFields) {
-      bp.content.anime.serverFields.url = spec;
-    } else if (f === 'manga.page' && bp.content.manga) {
-      bp.content.manga.imageUrl = { ...spec, attr: 'data-src|src' };
-    } else if (f === 'novel.content' && bp.content.novel) {
-      bp.content.novel.contentSelector = picked.selector;
-    }
-    setBlueprint(bp);
-  };
+  }, []);
 
   const normalizeSiteUrl = (raw: string) => {
     const t = raw.trim();
@@ -258,7 +276,10 @@ export function App() {
     const next = pickerField === fieldKey ? null : fieldKey;
     setPickerField(next);
     if (next && !browserActive) {
-      const target = normalizeSiteUrl(blueprint.meta.baseUrl || browserUrl);
+      const isInnerField = !next.startsWith('feeds.');
+      const target = normalizeSiteUrl(
+        (isInnerField ? testTargetUrl : '') || browserUrl || blueprint.meta.baseUrl,
+      );
       if (target) {
         setBrowserUrl(target);
         setNavigateRequest({ url: target, seq: Date.now() });
@@ -485,8 +506,191 @@ export function App() {
         bp.feeds.search.fields = structuredClone(bp.feeds.popular!.fields);
       }
     }
+
+    if (rep.sampleItemUrl) {
+      setTestTargetUrl(rep.sampleItemUrl);
+    }
+
+    if (rep.detailsTitleSelector) {
+      bp.details.fields.title = { selector: rep.detailsTitleSelector, transforms: [{ op: 'trim' }] };
+    }
+    if (rep.detailsCoverSelector) {
+      bp.details.fields.cover = {
+        selector: rep.detailsCoverSelector,
+        attr: 'data-src|src',
+        transforms: [{ op: 'prepend_base' }],
+      };
+    }
+    if (rep.detailsSynopsisSelector) {
+      bp.details.fields.synopsis = {
+        selector: rep.detailsSynopsisSelector,
+        all: true,
+        joinWith: '\n\n',
+        transforms: [{ op: 'trim' }],
+      };
+    }
+    if (rep.detailsGenresSelector) {
+      bp.details.fields.genres = {
+        selector: rep.detailsGenresSelector,
+        all: true,
+        transforms: [{ op: 'trim' }],
+      };
+    }
+    if (rep.detailsStatusSelector) {
+      bp.details.fields.status = { selector: rep.detailsStatusSelector, transforms: [{ op: 'trim' }] };
+    }
+    if (rep.entriesItemSelector) {
+      const eExt = bp.entries.pipeline.find((p) => p.type === 'extract_html');
+      if (eExt && eExt.type === 'extract_html') eExt.itemSelector = rep.entriesItemSelector;
+      if (rep.entriesNameSelector) {
+        bp.entries.fields.name = { selector: rep.entriesNameSelector, transforms: [{ op: 'trim' }] };
+      }
+      if (rep.entriesUrlSelector) {
+        bp.entries.fields.url = {
+          selector: rep.entriesUrlSelector,
+          attr: 'href',
+          transforms: [{ op: 'prepend_base' }],
+        };
+      }
+    }
+
     setBlueprint(bp);
     setWizardStep(2);
+  };
+
+  const handleAutoFillStage = async (
+    stage: 'details' | 'entries' | 'content',
+    explicitTarget?: string,
+  ) => {
+    const rawTarget =
+      explicitTarget?.trim() ||
+      testTargetUrl.trim() ||
+      browserUrl.trim() ||
+      previewFeed?.items[0]?.url ||
+      blueprint.meta.baseUrl.trim();
+    const targetUrl = normalizeSiteUrl(rawTarget);
+    if (!targetUrl) {
+      setStageError('Open a series or chapter page in the right browser first, then click Auto-Fill.');
+      return;
+    }
+    setStageError(null);
+    setAutoFillingStage(stage);
+    try {
+      const rep = isTauriEnv()
+        ? await studioApi.autoDetectSite(targetUrl, blueprint.http.userAgent || null, cookies)
+        : ({
+            siteTitle: blueprint.meta.name,
+            lang: blueprint.meta.lang,
+            architecture: 'HTML (Preview)',
+            suggestedMediaType: blueprint.meta.mediaType,
+            challengeDetected: false,
+            hasNextData: false,
+            matchedCardsCount: 0,
+            detailsTitleSelector: 'h1',
+            detailsCoverSelector: 'img.poster, .cover img',
+            detailsSynopsisSelector: '.synopsis, .description',
+            detailsGenresSelector: '.genres a',
+            detailsStatusSelector: '.status',
+            entriesItemSelector: '.episode-list li, .chapter-list li',
+            entriesNameSelector: 'a',
+            entriesUrlSelector: 'a',
+            entriesCount: 12,
+            animeServerSelector: '.server-btn, .server-item',
+            mangaPageSelector: '.reading-content img',
+            novelContentSelector: '#chapter-content, .reading-content',
+            hints: ['Preview Auto-Fill applied'],
+          } as SiteDetectionReport);
+
+      let matchedSomething = false;
+      setBlueprint((currentBp) => {
+        const bp = structuredClone(currentBp);
+        if (stage === 'details') {
+          if (rep.detailsTitleSelector) {
+            bp.details.fields.title = { selector: rep.detailsTitleSelector, transforms: [{ op: 'trim' }] };
+            matchedSomething = true;
+          }
+          if (rep.detailsCoverSelector) {
+            bp.details.fields.cover = {
+              selector: rep.detailsCoverSelector,
+              attr: 'data-src|src',
+              transforms: [{ op: 'prepend_base' }],
+            };
+            matchedSomething = true;
+          }
+          if (rep.detailsSynopsisSelector) {
+            bp.details.fields.synopsis = {
+              selector: rep.detailsSynopsisSelector,
+              all: true,
+              joinWith: '\n\n',
+              transforms: [{ op: 'trim' }],
+            };
+            matchedSomething = true;
+          }
+          if (rep.detailsGenresSelector) {
+            bp.details.fields.genres = {
+              selector: rep.detailsGenresSelector,
+              all: true,
+              transforms: [{ op: 'trim' }],
+            };
+            matchedSomething = true;
+          }
+          if (rep.detailsStatusSelector) {
+            bp.details.fields.status = {
+              selector: rep.detailsStatusSelector,
+              transforms: [{ op: 'trim' }],
+            };
+            matchedSomething = true;
+          }
+        } else if (stage === 'entries') {
+          if (rep.entriesItemSelector) {
+            const ext = bp.entries.pipeline.find((p) => p.type === 'extract_html');
+            if (ext && ext.type === 'extract_html') ext.itemSelector = rep.entriesItemSelector;
+            if (rep.entriesNameSelector) {
+              bp.entries.fields.name = { selector: rep.entriesNameSelector, transforms: [{ op: 'trim' }] };
+            }
+            if (rep.entriesUrlSelector) {
+              bp.entries.fields.url = {
+                selector: rep.entriesUrlSelector,
+                attr: 'href',
+                transforms: [{ op: 'prepend_base' }],
+              };
+            }
+            matchedSomething = true;
+          }
+        } else if (stage === 'content') {
+          if (bp.meta.mediaType === 'anime' && bp.content.anime && rep.animeServerSelector) {
+            const srvExt = bp.content.anime.serverPipeline.find((p) => p.type === 'extract_html');
+            if (srvExt && srvExt.type === 'extract_html') srvExt.itemSelector = rep.animeServerSelector;
+            matchedSomething = true;
+          } else if (bp.meta.mediaType === 'manga' && bp.content.manga && rep.mangaPageSelector) {
+            bp.content.manga.imageUrl = {
+              selector: rep.mangaPageSelector,
+              attr: 'data-src|src',
+              transforms: [{ op: 'prepend_base' }],
+            };
+            matchedSomething = true;
+          } else if (bp.meta.mediaType === 'novel' && bp.content.novel && rep.novelContentSelector) {
+            bp.content.novel.contentSelector = rep.novelContentSelector;
+            matchedSomething = true;
+          }
+        }
+        return bp;
+      });
+
+      if (!matchedSomething) {
+        setStageError(
+          `No ${stage} selectors auto-matched at ${targetUrl}. Navigate to a ${
+            stage === 'content' ? 'watch/read' : 'series info'
+          } page in the browser or use Pick.`,
+        );
+      } else {
+        setBuildLogs((prev) => [...prev, `[Auto-Fill ${stage}] Updated selectors from ${targetUrl}`]);
+      }
+    } catch (err) {
+      setStageError(`Auto-Fill failed: ${String(err)}`);
+    } finally {
+      setAutoFillingStage(null);
+    }
   };
 
   const handleRemoveRepoEntry = async (pkgOrId: string) => {
@@ -695,6 +899,10 @@ export function App() {
               detectError={detectError}
               detectionReport={detectionReport}
               onApplyDetection={handleApplyDetection}
+              onAutoFillStage={handleAutoFillStage}
+              autoFillingStage={autoFillingStage}
+              testTargetUrl={testTargetUrl}
+              onTestTargetUrlChange={setTestTargetUrl}
               onTestStage={handleTestStage}
               stageError={stageError}
               onRunHealthCheck={handleRunHealthCheck}

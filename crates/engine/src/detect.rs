@@ -22,6 +22,32 @@ pub struct SiteDetectionReport {
     pub cover_selector: Option<String>,
     pub next_page_selector: Option<String>,
     pub search_url_template: Option<String>,
+    #[serde(default)]
+    pub details_title_selector: Option<String>,
+    #[serde(default)]
+    pub details_cover_selector: Option<String>,
+    #[serde(default)]
+    pub details_synopsis_selector: Option<String>,
+    #[serde(default)]
+    pub details_genres_selector: Option<String>,
+    #[serde(default)]
+    pub details_status_selector: Option<String>,
+    #[serde(default)]
+    pub entries_item_selector: Option<String>,
+    #[serde(default)]
+    pub entries_name_selector: Option<String>,
+    #[serde(default)]
+    pub entries_url_selector: Option<String>,
+    #[serde(default)]
+    pub entries_count: usize,
+    #[serde(default)]
+    pub novel_content_selector: Option<String>,
+    #[serde(default)]
+    pub manga_page_selector: Option<String>,
+    #[serde(default)]
+    pub anime_server_selector: Option<String>,
+    #[serde(default)]
+    pub sample_item_url: Option<String>,
     pub hints: Vec<String>,
 }
 
@@ -147,7 +173,8 @@ pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionRepo
         );
     }
 
-    // 2. Infer child title / link / cover selectors inside sample card
+    // 2. Infer sample item URL and child title / link / cover selectors inside sample card
+    let sample_item_url = sample_card.and_then(|card| extract_card_href(card, url));
     let (title_selector, url_selector, cover_selector) = match sample_card {
         Some(card) => infer_card_children(card),
         None => (
@@ -171,6 +198,40 @@ pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionRepo
     let search_url_template = detect_search_template(&doc, url);
     if let Some(ref search_tpl) = search_url_template {
         hints.push(format!("Detected search endpoint: `{search_tpl}`."));
+    }
+
+    // 5. Detect details page selectors (works when user inspects a series/info page)
+    let (
+        details_title_selector,
+        details_cover_selector,
+        details_synopsis_selector,
+        details_genres_selector,
+        details_status_selector,
+    ) = detect_details_selectors(&doc);
+    if details_synopsis_selector.is_some() || details_genres_selector.is_some() {
+        hints.push("Detected series Details selectors (title, synopsis, cover, genres).".into());
+    }
+
+    // 6. Detect episode/chapter list selectors
+    let (entries_item_selector, entries_name_selector, entries_url_selector, entries_count) =
+        detect_entries_selectors(&doc);
+    if let Some(ref entry_sel) = entries_item_selector {
+        hints.push(format!(
+            "Found {entries_count} episode/chapter row(s) matching `{entry_sel}`."
+        ));
+    }
+
+    // 7. Detect media / reader content selectors
+    let (novel_content_selector, manga_page_selector, anime_server_selector) =
+        detect_content_selectors(&doc);
+    if let Some(ref s) = novel_content_selector {
+        hints.push(format!("Detected novel reader body `{s}`."));
+    }
+    if let Some(ref s) = manga_page_selector {
+        hints.push(format!("Detected manga reader images `{s}`."));
+    }
+    if let Some(ref s) = anime_server_selector {
+        hints.push(format!("Detected video server/embed selector `{s}`."));
     }
 
     let architecture = if challenge_detected {
@@ -201,6 +262,19 @@ pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionRepo
         cover_selector,
         next_page_selector,
         search_url_template,
+        details_title_selector,
+        details_cover_selector,
+        details_synopsis_selector,
+        details_genres_selector,
+        details_status_selector,
+        entries_item_selector,
+        entries_name_selector,
+        entries_url_selector,
+        entries_count,
+        novel_content_selector,
+        manga_page_selector,
+        anime_server_selector,
+        sample_item_url,
         hints,
     }
 }
@@ -387,4 +461,256 @@ fn detect_search_template(doc: &Html, page_url: &str) -> Option<String> {
         }
     }
     None
+}
+
+fn first_nonempty_selector(doc: &Html, candidates: &[&str]) -> Option<String> {
+    candidates.iter().find_map(|sel| {
+        let parsed = Selector::parse(sel).ok()?;
+        doc.select(&parsed)
+            .find(|el| !el.text().collect::<String>().trim().is_empty())
+            .map(|_| (*sel).to_string())
+    })
+}
+
+fn first_present_selector(doc: &Html, candidates: &[&str]) -> Option<String> {
+    candidates.iter().find_map(|sel| {
+        let parsed = Selector::parse(sel).ok()?;
+        doc.select(&parsed).next().map(|_| (*sel).to_string())
+    })
+}
+
+fn extract_card_href(card: ElementRef<'_>, base_url: &str) -> Option<String> {
+    let raw_href = if card.value().name() == "a" {
+        card.value().attr("href")
+    } else {
+        Selector::parse("a[href]")
+            .ok()
+            .and_then(|s| card.select(&s).next())
+            .and_then(|a| a.value().attr("href"))
+    }?;
+    let trimmed = raw_href.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("javascript:") {
+        return None;
+    }
+    Url::parse(base_url)
+        .ok()
+        .and_then(|b| b.join(trimmed).ok())
+        .map(|u| u.to_string())
+}
+
+fn detect_details_selectors(
+    doc: &Html,
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+) {
+    let title = first_nonempty_selector(
+        doc,
+        &[
+            "h1.anime-title",
+            "h1.entry-title",
+            ".post-title h1",
+            ".film-name.dynamic-name",
+            ".anisc-detail .film-name",
+            ".infox h1",
+            ".novel-title",
+            "h1",
+        ],
+    );
+    let cover = first_present_selector(
+        doc,
+        &[
+            "img.poster",
+            ".post-thumb img",
+            ".summary_image img",
+            ".film-poster img",
+            ".thumb img",
+            ".novel-cover img",
+            "img[class*=\"poster\"]",
+            "img[class*=\"cover\"]",
+        ],
+    );
+    let synopsis = first_nonempty_selector(
+        doc,
+        &[
+            ".synopsis",
+            ".description",
+            ".summary__content",
+            ".film-description .text",
+            "#synopsis",
+            "#summary",
+            "[itemprop=\"description\"]",
+            ".entry-content p",
+            ".desc",
+        ],
+    );
+    let genres = first_nonempty_selector(
+        doc,
+        &[
+            ".genres a",
+            ".genres-content a",
+            ".genre-info a",
+            ".mgen a",
+            "a[rel=\"tag\"]",
+            "a[href*=\"/genre/\"]",
+            ".tags a",
+        ],
+    );
+    let status = first_nonempty_selector(
+        doc,
+        &[
+            ".status",
+            ".post-status .summary-content",
+            "[itemprop=\"creativeWorkStatus\"]",
+        ],
+    );
+    (title, cover, synopsis, genres, status)
+}
+
+fn detect_entries_selectors(
+    doc: &Html,
+) -> (Option<String>, Option<String>, Option<String>, usize) {
+    const CANDIDATES: &[&str] = &[
+        ".episode-list li",
+        ".episodes-list a",
+        ".ep-list a",
+        ".eplister ul li",
+        ".ss-list a.ep-item",
+        "#episodes-list a",
+        ".wp-manga-chapter",
+        ".listing-chapters_wrap li",
+        ".chapter-list li",
+        ".chapter-list a",
+        "ul.chapters li",
+        ".list-chapter li",
+        ".row-content-chapter li",
+        "a[href*=\"/episode\"]",
+        "a[href*=\"/watch\"]",
+        "a[href*=\"/chapter\"]",
+        "a[href*=\"/read\"]",
+    ];
+
+    for sel in CANDIDATES {
+        let Ok(parsed) = Selector::parse(sel) else {
+            continue;
+        };
+        let items: Vec<_> = doc.select(&parsed).take(150).collect();
+        if items.len() < 2 {
+            continue;
+        }
+        let sample = items[0];
+        let is_anchor = sample.value().name() == "a";
+        let has_href = if is_anchor {
+            sample.value().attr("href").is_some()
+        } else {
+            Selector::parse("a[href]")
+                .ok()
+                .and_then(|a| sample.select(&a).next())
+                .is_some()
+        };
+        if !has_href {
+            continue;
+        }
+        let url_sel = if is_anchor {
+            Some(":self".to_string())
+        } else {
+            Some("a".to_string())
+        };
+        let name_sel = if is_anchor {
+            [".ep-title", ".chap-name", "span"]
+                .iter()
+                .find(|s| {
+                    Selector::parse(s)
+                        .ok()
+                        .and_then(|p| sample.select(&p).next())
+                        .map(|el| !el.text().collect::<String>().trim().is_empty())
+                        .unwrap_or(false)
+                })
+                .map(|s| (*s).to_string())
+                .or_else(|| Some(":self".to_string()))
+        } else {
+            ["a", ".chapternum", ".chapter-title"]
+                .iter()
+                .find(|s| {
+                    Selector::parse(s)
+                        .ok()
+                        .and_then(|p| sample.select(&p).next())
+                        .map(|el| !el.text().collect::<String>().trim().is_empty())
+                        .unwrap_or(false)
+                })
+                .map(|s| (*s).to_string())
+                .or_else(|| Some(":self".to_string()))
+        };
+        return (Some((*sel).to_string()), name_sel, url_sel, items.len());
+    }
+    (None, None, None, 0)
+}
+
+fn detect_content_selectors(doc: &Html) -> (Option<String>, Option<String>, Option<String>) {
+    const NOVEL_CANDIDATES: &[&str] = &[
+        "#chapter-content",
+        ".reading-content",
+        ".chapter-content",
+        "#chr-content",
+        ".text-left",
+        ".novel-content",
+        "article.chapter",
+        ".entry-content",
+        "#content",
+    ];
+    let p_sel = Selector::parse("p").ok();
+    let novel = NOVEL_CANDIDATES.iter().find_map(|sel| {
+        let parsed = Selector::parse(sel).ok()?;
+        let el = doc.select(&parsed).next()?;
+        let text_len = el.text().collect::<String>().trim().len();
+        let p_count = p_sel
+            .as_ref()
+            .map(|p| el.select(p).count())
+            .unwrap_or(0);
+        if text_len >= 120 || p_count >= 2 {
+            Some((*sel).to_string())
+        } else {
+            None
+        }
+    });
+
+    const MANGA_CANDIDATES: &[&str] = &[
+        ".reading-content img",
+        ".container-chapter-reader img",
+        "#readerarea img",
+        ".chapter-images img",
+        ".page-break img",
+        ".reader-area img",
+        "img.wp-manga-chapter-img",
+        "img.page-img",
+    ];
+    let manga = MANGA_CANDIDATES.iter().find_map(|sel| {
+        let parsed = Selector::parse(sel).ok()?;
+        if doc.select(&parsed).take(2).count() >= 2 {
+            Some((*sel).to_string())
+        } else {
+            None
+        }
+    });
+
+    let anime_server = first_present_selector(
+        doc,
+        &[
+            ".server-btn",
+            ".server-item",
+            ".servers-list .item",
+            ".ps_-block .server-item a",
+            ".link-server",
+            "button[data-embed]",
+            "button[data-src]",
+            "[data-video]",
+            ".mirror-btn",
+            "iframe[src]",
+        ],
+    );
+
+    (novel, manga, anime_server)
 }

@@ -131,6 +131,7 @@ pub fn build_extension(
     cmd.current_dir(&opts.work_dir)
         .arg(gradle_task)
         .arg("--no-daemon")
+        .arg("--build-cache")
         .env("ANDROID_HOME", &android_home);
     if let Some(jh) = &tools.java_home {
         cmd.env("JAVA_HOME", jh);

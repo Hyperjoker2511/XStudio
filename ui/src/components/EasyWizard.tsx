@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   BookOpen,
   CheckCircle2,
+  ChevronLeft,
   ChevronRight,
   Crosshair,
   ExternalLink,
@@ -44,6 +45,10 @@ interface EasyWizardProps {
   detectError?: string | null;
   detectionReport?: SiteDetectionReport | null;
   onApplyDetection?: (report: SiteDetectionReport) => void;
+  onAutoFillStage?: (stage: 'details' | 'entries' | 'content', targetUrl?: string) => void;
+  autoFillingStage?: 'details' | 'entries' | 'content' | null;
+  testTargetUrl?: string;
+  onTestTargetUrlChange?: (url: string) => void;
   onTestStage: (
     stage: 'popular' | 'latest' | 'search' | 'details' | 'entries' | 'content',
     target?: string,
@@ -74,17 +79,17 @@ const STEP_LABELS: Array<{ id: WizardStep; label: string; tip: string }> = [
   {
     id: 3,
     label: '3. Info',
-    tip: 'Open a title page in the browser and Pick its Title, Cover, and Synopsis.',
+    tip: 'Open a title page in the browser and click Auto-Fill from Page or Pick its Title, Cover, and Synopsis.',
   },
   {
     id: 4,
     label: '4. Ep/Ch',
-    tip: 'On that title page, Pick one episode or chapter link.',
+    tip: 'On that title page, click Auto-Fill from Page or Pick one episode or chapter link.',
   },
   {
     id: 5,
     label: '5. Build',
-    tip: 'Run Check to verify every stage, then click Build & Sign or Export Source.',
+    tip: 'Auto-Fill or Pick video/reader content, run Check, then Build & Sign or Export Source.',
   },
 ];
 
@@ -101,6 +106,10 @@ export function EasyWizard({
   detectError,
   detectionReport,
   onApplyDetection,
+  onAutoFillStage,
+  autoFillingStage,
+  testTargetUrl: controlledTestUrl,
+  onTestTargetUrlChange,
   onTestStage,
   stageError,
   onRunHealthCheck,
@@ -113,8 +122,13 @@ export function EasyWizard({
   buildResult,
   onAdbInstall,
 }: EasyWizardProps) {
-  const [testTargetUrl, setTestTargetUrl] = useState('');
+  const [localTestTargetUrl, setLocalTestTargetUrl] = useState('');
   const [testQuery, setTestQuery] = useState('one');
+  const testTargetUrl = controlledTestUrl !== undefined ? controlledTestUrl : localTestTargetUrl;
+  const setTestTargetUrl = (v: string) => {
+    setLocalTestTargetUrl(v);
+    onTestTargetUrlChange?.(v);
+  };
 
   const updateMeta = (patch: Partial<Blueprint['meta']>) =>
     onChange({ ...blueprint, meta: { ...blueprint.meta, ...patch } });
@@ -612,22 +626,40 @@ export function EasyWizard({
 
         {step === 3 && (
           <div className="studio-card p-3.5 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div className="text-xs font-semibold text-white">Details & Synopsis</div>
-              <button
-                type="button"
-                onClick={() => onTestStage('details', testTargetUrl || undefined)}
-                disabled={isTesting}
-                className="flex items-center gap-1 rounded-md bg-white px-2.5 py-1 text-[11px] font-semibold text-[#09090B] hover:bg-[#E4E4E7] disabled:opacity-50"
-              >
-                <Play className="h-3 w-3" />
-                Test Details
-              </button>
+              <div className="flex items-center gap-1.5">
+                {onAutoFillStage && (
+                  <button
+                    type="button"
+                    onClick={() => onAutoFillStage('details', testTargetUrl || undefined)}
+                    disabled={autoFillingStage !== null && autoFillingStage !== undefined}
+                    title="Auto-detect title, cover, synopsis, and genres from the current series page"
+                    className="flex items-center gap-1 rounded-md border border-[#27272A] bg-[#18181B] px-2 py-1 text-[11px] font-medium text-white hover:border-[#52525B] disabled:opacity-50"
+                  >
+                    {autoFillingStage === 'details' ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Wand2 className="h-3 w-3" />
+                    )}
+                    Auto-Fill
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onTestStage('details', testTargetUrl || undefined)}
+                  disabled={isTesting}
+                  className="flex items-center gap-1 rounded-md bg-white px-2.5 py-1 text-[11px] font-semibold text-[#09090B] hover:bg-[#E4E4E7] disabled:opacity-50"
+                >
+                  <Play className="h-3 w-3" />
+                  Test Details
+                </button>
+              </div>
             </div>
             <input
               value={testTargetUrl}
               onChange={(e) => setTestTargetUrl(e.target.value)}
-              placeholder="Sample title URL (auto-uses first Popular card if blank)"
+              placeholder="Sample title URL (auto-fills when browsing a title)"
               className="studio-input studio-mono"
             />
             {renderFieldInput('Title', 'details.title', blueprint.details.fields.title, (f) =>
@@ -658,19 +690,37 @@ export function EasyWizard({
 
         {step === 4 && (
           <div className="studio-card p-3.5 space-y-3">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <div className="text-xs font-semibold text-white">
                 {blueprint.meta.mediaType === 'anime' ? 'Episodes' : 'Chapters'}
               </div>
-              <button
-                type="button"
-                onClick={() => onTestStage('entries', testTargetUrl || undefined)}
-                disabled={isTesting}
-                className="flex items-center gap-1 rounded-md bg-white px-2.5 py-1 text-[11px] font-semibold text-[#09090B] hover:bg-[#E4E4E7] disabled:opacity-50"
-              >
-                <Play className="h-3 w-3" />
-                Test List
-              </button>
+              <div className="flex items-center gap-1.5">
+                {onAutoFillStage && (
+                  <button
+                    type="button"
+                    onClick={() => onAutoFillStage('entries', testTargetUrl || undefined)}
+                    disabled={autoFillingStage !== null && autoFillingStage !== undefined}
+                    title="Auto-detect episode/chapter list rows from the current series page"
+                    className="flex items-center gap-1 rounded-md border border-[#27272A] bg-[#18181B] px-2 py-1 text-[11px] font-medium text-white hover:border-[#52525B] disabled:opacity-50"
+                  >
+                    {autoFillingStage === 'entries' ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Wand2 className="h-3 w-3" />
+                    )}
+                    Auto-Fill
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onTestStage('entries', testTargetUrl || undefined)}
+                  disabled={isTesting}
+                  className="flex items-center gap-1 rounded-md bg-white px-2.5 py-1 text-[11px] font-semibold text-[#09090B] hover:bg-[#E4E4E7] disabled:opacity-50"
+                >
+                  <Play className="h-3 w-3" />
+                  Test List
+                </button>
+              </div>
             </div>
 
             {(() => {
@@ -726,17 +776,35 @@ export function EasyWizard({
           <div className="space-y-3.5">
             {blueprint.meta.mediaType === 'anime' && blueprint.content.anime && (
               <div className="studio-card p-3.5 space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <div className="text-xs font-semibold text-white">Video & Servers</div>
-                  <button
-                    type="button"
-                    onClick={() => onTestStage('content', testTargetUrl || undefined)}
-                    disabled={isTesting}
-                    className="flex items-center gap-1 rounded-md border border-[#27272A] bg-[#18181B] px-2.5 py-1 text-[11px] font-medium text-white hover:border-[#52525B]"
-                  >
-                    <Play className="h-3 w-3" />
-                    Test Video
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {onAutoFillStage && (
+                      <button
+                        type="button"
+                        onClick={() => onAutoFillStage('content', testTargetUrl || undefined)}
+                        disabled={autoFillingStage !== null && autoFillingStage !== undefined}
+                        title="Auto-detect server buttons from the current episode page"
+                        className="flex items-center gap-1 rounded-md border border-[#27272A] bg-[#18181B] px-2 py-1 text-[11px] font-medium text-white hover:border-[#52525B] disabled:opacity-50"
+                      >
+                        {autoFillingStage === 'content' ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Wand2 className="h-3 w-3" />
+                        )}
+                        Auto-Fill
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onTestStage('content', testTargetUrl || undefined)}
+                      disabled={isTesting}
+                      className="flex items-center gap-1 rounded-md border border-[#27272A] bg-[#18181B] px-2.5 py-1 text-[11px] font-medium text-white hover:border-[#52525B]"
+                    >
+                      <Play className="h-3 w-3" />
+                      Test Video
+                    </button>
+                  </div>
                 </div>
 
                 {(() => {
@@ -805,17 +873,35 @@ export function EasyWizard({
 
             {blueprint.meta.mediaType === 'manga' && blueprint.content.manga && (
               <div className="studio-card p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <div className="text-xs font-semibold text-white">Reader Pages</div>
-                  <button
-                    type="button"
-                    onClick={() => onTestStage('content', testTargetUrl || undefined)}
-                    disabled={isTesting}
-                    className="flex items-center gap-1 rounded-md border border-[#27272A] bg-[#18181B] px-2.5 py-1 text-[11px] font-medium text-white hover:border-[#52525B]"
-                  >
-                    <Play className="h-3 w-3" />
-                    Test Pages
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {onAutoFillStage && (
+                      <button
+                        type="button"
+                        onClick={() => onAutoFillStage('content', testTargetUrl || undefined)}
+                        disabled={autoFillingStage !== null && autoFillingStage !== undefined}
+                        title="Auto-detect manga page images from the current chapter"
+                        className="flex items-center gap-1 rounded-md border border-[#27272A] bg-[#18181B] px-2 py-1 text-[11px] font-medium text-white hover:border-[#52525B] disabled:opacity-50"
+                      >
+                        {autoFillingStage === 'content' ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Wand2 className="h-3 w-3" />
+                        )}
+                        Auto-Fill
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onTestStage('content', testTargetUrl || undefined)}
+                      disabled={isTesting}
+                      className="flex items-center gap-1 rounded-md border border-[#27272A] bg-[#18181B] px-2.5 py-1 text-[11px] font-medium text-white hover:border-[#52525B]"
+                    >
+                      <Play className="h-3 w-3" />
+                      Test Pages
+                    </button>
+                  </div>
                 </div>
                 {renderFieldInput('Page Image', 'manga.page', blueprint.content.manga.imageUrl, (f) =>
                   onChange({
@@ -828,17 +914,35 @@ export function EasyWizard({
 
             {blueprint.meta.mediaType === 'novel' && blueprint.content.novel && (
               <div className="studio-card p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <div className="text-xs font-semibold text-white">Novel Chapter Text</div>
-                  <button
-                    type="button"
-                    onClick={() => onTestStage('content', testTargetUrl || undefined)}
-                    disabled={isTesting}
-                    className="flex items-center gap-1 rounded-md border border-[#27272A] bg-[#18181B] px-2.5 py-1 text-[11px] font-medium text-white hover:border-[#52525B]"
-                  >
-                    <Play className="h-3 w-3" />
-                    Test Chapter
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    {onAutoFillStage && (
+                      <button
+                        type="button"
+                        onClick={() => onAutoFillStage('content', testTargetUrl || undefined)}
+                        disabled={autoFillingStage !== null && autoFillingStage !== undefined}
+                        title="Auto-detect novel reader body from the current chapter"
+                        className="flex items-center gap-1 rounded-md border border-[#27272A] bg-[#18181B] px-2 py-1 text-[11px] font-medium text-white hover:border-[#52525B] disabled:opacity-50"
+                      >
+                        {autoFillingStage === 'content' ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Wand2 className="h-3 w-3" />
+                        )}
+                        Auto-Fill
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onTestStage('content', testTargetUrl || undefined)}
+                      disabled={isTesting}
+                      className="flex items-center gap-1 rounded-md border border-[#27272A] bg-[#18181B] px-2.5 py-1 text-[11px] font-medium text-white hover:border-[#52525B]"
+                    >
+                      <Play className="h-3 w-3" />
+                      Test Chapter
+                    </button>
+                  </div>
                 </div>
                 <div className="flex gap-1.5">
                   <input
@@ -962,6 +1066,42 @@ export function EasyWizard({
               </div>
             </div>
           </div>
+        )}
+      </div>
+
+      {/* Stepper Footer */}
+      <div className="flex items-center justify-between border-t border-[#27272A] bg-[#111113] px-3.5 py-2.5">
+        <button
+          type="button"
+          onClick={() => onStepChange((Math.max(1, step - 1) as WizardStep))}
+          disabled={step === 1}
+          className="flex items-center gap-1 rounded-md border border-[#27272A] bg-[#18181B] px-2.5 py-1 text-xs font-medium text-[#D4D4D8] hover:border-[#52525B] hover:text-white disabled:opacity-40"
+        >
+          <ChevronLeft className="h-3.5 w-3.5" />
+          Back
+        </button>
+        <span className="text-[11px] font-medium text-[#71717A] studio-mono">
+          Step {step} / 5
+        </span>
+        {step < 5 ? (
+          <button
+            type="button"
+            onClick={() => onStepChange((Math.min(5, step + 1) as WizardStep))}
+            className="flex items-center gap-1 rounded-md bg-white px-3 py-1 text-xs font-semibold text-[#09090B] hover:bg-[#E4E4E7]"
+          >
+            Next
+            <ChevronRight className="h-3.5 w-3.5" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onBuild}
+            disabled={isBuilding}
+            className="flex items-center gap-1 rounded-md bg-white px-3 py-1 text-xs font-semibold text-[#09090B] hover:bg-[#E4E4E7] disabled:opacity-50"
+          >
+            <Hammer className="h-3.5 w-3.5" />
+            {isBuilding ? 'Building...' : 'Build & Sign'}
+          </button>
         )}
       </div>
     </div>

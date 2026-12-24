@@ -149,25 +149,40 @@ pub const TARGET_WEBVIEW_INIT_JS: &str = r####"
     }
   };
 
-  document.addEventListener("mousemove", (ev) => {
-    if (!window.__studioPickerEnabled) return;
-    const el = ev.target;
-    if (!el || el === overlayBox || el === badgeBox || el === document.documentElement) return;
-    ensureOverlay();
-    const rect = el.getBoundingClientRect();
-    overlayBox.style.display = "block";
-    overlayBox.style.left = rect.left + "px";
-    overlayBox.style.top = rect.top + "px";
-    overlayBox.style.width = rect.width + "px";
-    overlayBox.style.height = rect.height + "px";
+  let pickerRaf = 0;
+  let pendingHoverEl = null;
+  let lastHoverEl = null;
 
-    const sel = buildListSelector(el) || buildUniqueSelector(el);
-    let count = 1;
-    try { count = document.querySelectorAll(sel).length; } catch (_) {}
-    badgeBox.textContent = `${sel} (${count} match${count === 1 ? "" : "es"})`;
-    badgeBox.style.display = "block";
-    badgeBox.style.left = Math.max(6, rect.left) + "px";
-    badgeBox.style.top = Math.max(6, rect.top - 26) + "px";
+  document.addEventListener("mousemove", (ev) => {
+    if (!window.__studioPickerEnabled) {
+      lastHoverEl = null;
+      return;
+    }
+    const el = ev.target;
+    if (!el || el === overlayBox || el === badgeBox || el === document.documentElement || el === lastHoverEl) return;
+    pendingHoverEl = el;
+    if (pickerRaf) return;
+    pickerRaf = window.requestAnimationFrame(() => {
+      pickerRaf = 0;
+      const target = pendingHoverEl;
+      if (!target || !window.__studioPickerEnabled) return;
+      lastHoverEl = target;
+      ensureOverlay();
+      const rect = target.getBoundingClientRect();
+      overlayBox.style.display = "block";
+      overlayBox.style.left = rect.left + "px";
+      overlayBox.style.top = rect.top + "px";
+      overlayBox.style.width = rect.width + "px";
+      overlayBox.style.height = rect.height + "px";
+
+      const sel = buildListSelector(target) || buildUniqueSelector(target);
+      let count = 1;
+      try { count = document.querySelectorAll(sel).length; } catch (_) {}
+      badgeBox.textContent = `${sel} (${count} match${count === 1 ? "" : "es"})`;
+      badgeBox.style.display = "block";
+      badgeBox.style.left = Math.max(6, rect.left) + "px";
+      badgeBox.style.top = Math.max(6, rect.top - 26) + "px";
+    });
   }, true);
 
   document.addEventListener("click", (ev) => {
@@ -176,6 +191,8 @@ pub const TARGET_WEBVIEW_INIT_JS: &str = r####"
     ev.stopPropagation();
     const el = ev.target;
     if (!el) return;
+    lastHoverEl = null;
+    pendingHoverEl = null;
 
     const uniqueSel = buildUniqueSelector(el);
     const listSel = buildListSelector(el);
@@ -206,6 +223,21 @@ pub const TARGET_WEBVIEW_INIT_JS: &str = r####"
   }, true);
 
   // ---- Network Fetch & XHR Sniffer ----
+  function isIgnoredNetUrl(urlStr) {
+    const low = String(urlStr || "").toLowerCase().split("?")[0];
+    return (
+      low.endsWith(".css") ||
+      low.endsWith(".woff") ||
+      low.endsWith(".woff2") ||
+      low.endsWith(".ttf") ||
+      low.endsWith(".ico") ||
+      low.includes("google-analytics.com") ||
+      low.includes("googletagmanager.com") ||
+      low.includes("doubleclick.net") ||
+      low.includes("facebook.net")
+    );
+  }
+
   function classifyUrl(url) {
     const low = String(url || "").toLowerCase();
     if (low.includes(".m3u8") || low.includes(".mp4") || low.includes(".mpd") || low.includes(".webm")) return "media";
@@ -216,7 +248,7 @@ pub const TARGET_WEBVIEW_INIT_JS: &str = r####"
   function recordNet(method, url, headers, body, status, preview) {
     try {
       const abs = new URL(url, window.location.href);
-      if (abs.hostname === "127.0.0.1") return;
+      if (abs.hostname === "127.0.0.1" || isIgnoredNetUrl(abs.toString())) return;
       sendToStudio("net", {
         id: Math.random().toString(36).slice(2, 10),
         timestamp: new Date().toISOString(),
@@ -245,10 +277,19 @@ pub const TARGET_WEBVIEW_INIT_JS: &str = r####"
       const reqBody = init && typeof init.body === "string" ? init.body : undefined;
       const resp = await origFetch.apply(this, arguments);
       try {
-        const clone = resp.clone();
-        clone.text().then((txt) => recordNet(method, url, headers, reqBody, resp.status, txt)).catch(() => {
-          recordNet(method, url, headers, reqBody, resp.status, "");
-        });
+        if (!isIgnoredNetUrl(url)) {
+          const ct = (resp.headers && resp.headers.get("content-type")) || "";
+          const lenHeader = Number((resp.headers && resp.headers.get("content-length")) || 0);
+          const isTextLike = /json|text|html|xml|mpegurl|vtt|subrip/i.test(ct) || ct === "";
+          if (isTextLike && (!lenHeader || lenHeader < 262144)) {
+            const clone = resp.clone();
+            clone.text().then((txt) => recordNet(method, url, headers, reqBody, resp.status, txt)).catch(() => {
+              recordNet(method, url, headers, reqBody, resp.status, "");
+            });
+          } else {
+            recordNet(method, url, headers, reqBody, resp.status, "");
+          }
+        }
       } catch (_) {
         recordNet(method, url, headers, reqBody, resp.status, "");
       }

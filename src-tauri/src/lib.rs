@@ -179,17 +179,24 @@ async fn auto_detect_site(
 ) -> Result<SiteDetectionReport, String> {
     let parsed = normalize_target_url(&url)?;
 
-    // If the embedded browser is open on this host, scan the live rendered DOM first
+    // If the embedded browser is open on this exact page (or redirected from root), scan the live rendered DOM first
     if let Some(wv) = app.get_webview(TARGET_WEBVIEW_LABEL) {
-        let same_host = wv
+        let same_page = wv
             .url()
             .ok()
-            .and_then(|u| u.host_str().map(|h| h.to_string()))
-            .zip(parsed.host_str())
-            .map(|(a, b)| a.eq_ignore_ascii_case(b))
+            .map(|wv_u| {
+                let same_host = wv_u
+                    .host_str()
+                    .zip(parsed.host_str())
+                    .map(|(a, b)| a.eq_ignore_ascii_case(b))
+                    .unwrap_or(false);
+                let parsed_is_root = parsed.path() == "/" || parsed.path().is_empty();
+                let same_path = wv_u.path().trim_end_matches('/') == parsed.path().trim_end_matches('/');
+                same_host && (same_path || parsed_is_root)
+            })
             .unwrap_or(false);
 
-        if same_host {
+        if same_page {
             let (tx, rx) = tokio::sync::oneshot::channel();
             {
                 let mut guard = state.dom_tx.lock().unwrap();
