@@ -75,7 +75,7 @@ export function PowerPipeline({ blueprint, onChange }: PowerPipelineProps) {
     setViewMode('code');
     if (!isTauriEnv()) {
       setGeneratedFiles({
-        'Notice.txt': 'Launch the Tauri v2 desktop app to preview live generated Kotlin / LNReader JS files.',
+        'Notice.txt': 'Launch the XStudio desktop app to preview generated Kotlin / LNReader JS files.',
       });
       return;
     }
@@ -91,12 +91,12 @@ export function PowerPipeline({ blueprint, onChange }: PowerPipelineProps) {
   const steps = getSteps();
 
   return (
-    <div className="flex h-full flex-col">
-      <div className="flex items-center justify-between border-b border-white/10 bg-[#0C0F16] px-3 py-2 gap-2">
+    <div className="flex h-full flex-col bg-[#0C0C0E]">
+      <div className="flex items-center justify-between border-b border-[#27272A] bg-[#0C0C0E] px-3 py-2 gap-2">
         <select
           value={stage}
           onChange={(e) => setStage(e.target.value as PipelineStageKey)}
-          className="rounded-lg border border-white/10 bg-[#090B10] px-2.5 py-1 text-xs text-slate-200 focus:outline-none"
+          className="rounded-md border border-[#27272A] bg-[#09090B] px-2.5 py-1 text-xs text-white focus:outline-none"
         >
           <option value="popular">Feed: Popular</option>
           <option value="latest">Feed: Latest</option>
@@ -113,22 +113,22 @@ export function PowerPipeline({ blueprint, onChange }: PowerPipelineProps) {
           {blueprint.meta.mediaType === 'novel' && <option value="novel">Novel: Chapter</option>}
         </select>
 
-        <div className="flex rounded-lg border border-white/10 bg-[#090B10] p-0.5 text-[11px]">
+        <div className="flex rounded-md border border-[#27272A] bg-[#09090B] p-0.5 text-[11px]">
           <button
             onClick={() => setViewMode('steps')}
-            className={`rounded-md px-2 py-0.5 ${viewMode === 'steps' ? 'bg-indigo-500/20 text-indigo-200' : 'text-slate-400'}`}
+            className={`rounded px-2 py-0.5 ${viewMode === 'steps' ? 'bg-[#27272A] text-white' : 'text-[#71717A]'}`}
           >
             Steps
           </button>
           <button
             onClick={() => setViewMode('json')}
-            className={`rounded-md px-2 py-0.5 ${viewMode === 'json' ? 'bg-indigo-500/20 text-indigo-200' : 'text-slate-400'}`}
+            className={`rounded px-2 py-0.5 ${viewMode === 'json' ? 'bg-[#27272A] text-white' : 'text-[#71717A]'}`}
           >
             JSON
           </button>
           <button
             onClick={handleLoadGeneratedCode}
-            className={`flex items-center gap-1 rounded-md px-2 py-0.5 ${viewMode === 'code' ? 'bg-indigo-500/20 text-indigo-200' : 'text-slate-400'}`}
+            className={`flex items-center gap-1 rounded px-2 py-0.5 ${viewMode === 'code' ? 'bg-[#27272A] text-white' : 'text-[#71717A]'}`}
           >
             <Code2 className="h-3 w-3" />
             Code
@@ -142,14 +142,14 @@ export function PowerPipeline({ blueprint, onChange }: PowerPipelineProps) {
             {steps.map((st, idx) => (
               <div key={idx} className="studio-card p-3 space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="rounded bg-indigo-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-300 studio-mono">
+                  <span className="rounded border border-[#27272A] bg-[#18181B] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-white studio-mono">
                     #{idx + 1} {st.type}
                   </span>
                   <div className="flex items-center gap-2">
-                    <span className="text-[10px] text-slate-400 studio-mono">→ {st.saveAs}</span>
+                    <span className="text-[10px] text-[#71717A] studio-mono">→ {st.saveAs}</span>
                     <button
                       onClick={() => setSteps(steps.filter((_, i) => i !== idx))}
-                      className="text-slate-500 hover:text-rose-400"
+                      className="text-[#71717A] hover:text-rose-400"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -267,7 +267,7 @@ export function PowerPipeline({ blueprint, onChange }: PowerPipelineProps) {
                 )}
 
                 <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] text-slate-500">saveAs:</span>
+                  <span className="text-[10px] text-[#71717A]">saveAs:</span>
                   <input
                     value={st.saveAs}
                     onChange={(e) => {
@@ -275,7 +275,7 @@ export function PowerPipeline({ blueprint, onChange }: PowerPipelineProps) {
                       next[idx] = { ...st, saveAs: e.target.value };
                       setSteps(next);
                     }}
-                    className="w-32 rounded border border-white/10 bg-[#090B10] px-2 py-0.5 text-[11px] studio-mono text-slate-300"
+                    className="w-32 rounded border border-[#27272A] bg-[#09090B] px-2 py-0.5 text-[11px] studio-mono text-[#D4D4D8]"
                   />
                 </div>
               </div>
@@ -284,22 +284,22 @@ export function PowerPipeline({ blueprint, onChange }: PowerPipelineProps) {
             <div className="flex flex-wrap gap-1.5 pt-1">
               {(
                 [
-                  ['http_request', '+ HTTP (GET/POST)'],
-                  ['extract_html', '+ HTML Selector'],
-                  ['extract_json', '+ JSONPath'],
-                  ['extract_script_json', '+ Script JSON'],
-                  ['transform', '+ Transform'],
-                  ['host_resolve', '+ Host Resolve'],
-                  ['webview_load', '+ WebView Load'],
+                  ['http_request', 'HTTP (GET/POST)'],
+                  ['extract_html', 'HTML Selector'],
+                  ['extract_json', 'JSONPath'],
+                  ['extract_script_json', 'Script JSON'],
+                  ['transform', 'Transform'],
+                  ['host_resolve', 'Host Resolve'],
+                  ['webview_load', 'WebView Load'],
                 ] as const
               ).map(([t, label]) => (
                 <button
                   key={t}
                   onClick={() => addStep(t)}
-                  className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.03] px-2 py-1 text-[11px] text-slate-300 hover:bg-white/[0.08]"
+                  className="flex items-center gap-1 rounded border border-[#27272A] bg-[#141417] px-2 py-1 text-[11px] text-[#D4D4D8] hover:border-[#52525B] hover:text-white"
                 >
                   <Plus className="h-3 w-3" />
-                  {label.slice(2)}
+                  {label}
                 </button>
               ))}
             </div>
@@ -325,10 +325,10 @@ export function PowerPipeline({ blueprint, onChange }: PowerPipelineProps) {
           <div className="space-y-3">
             {Object.entries(generatedFiles).map(([fname, content]) => (
               <div key={fname} className="studio-card overflow-hidden">
-                <div className="border-b border-white/10 bg-white/[0.03] px-3 py-1.5 text-[11px] font-medium text-indigo-300 studio-mono">
+                <div className="border-b border-[#27272A] bg-[#141417] px-3 py-1.5 text-[11px] font-medium text-white studio-mono">
                   {fname}
                 </div>
-                <pre className="max-h-80 overflow-auto p-3 text-[11px] text-slate-300 studio-mono leading-relaxed">
+                <pre className="max-h-80 overflow-auto p-3 text-[11px] text-[#D4D4D8] studio-mono leading-relaxed">
                   {content}
                 </pre>
               </div>

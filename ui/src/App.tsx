@@ -56,11 +56,12 @@ export function App() {
   const [cookies, setCookies] = useState<CookieEntry[]>([]);
   const [isSyncingCookies, setIsSyncingCookies] = useState(false);
 
-  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('preview');
   const [capturedRequests, setCapturedRequests] = useState<CapturedRequest[]>([]);
 
   const [isTesting, setIsTesting] = useState(false);
+  const [stageError, setStageError] = useState<string | null>(null);
   const [healthReport, setHealthReport] = useState<HealthReport | null>(null);
   const [previewFeed, setPreviewFeed] = useState<FeedPage | null>(null);
   const [previewDetails, setPreviewDetails] = useState<MediaDetails | null>(null);
@@ -83,6 +84,7 @@ export function App() {
   const [buildLogs, setBuildLogs] = useState<string[]>([]);
   const [buildResult, setBuildResult] = useState<BuildResult | null>(null);
   const [isDetecting, setIsDetecting] = useState(false);
+  const [detectError, setDetectError] = useState<string | null>(null);
   const [detectionReport, setDetectionReport] = useState<SiteDetectionReport | null>(null);
   const [repoStatus, setRepoStatus] = useState<RepoStatus | null>(null);
   const [repoServerStatus, setRepoServerStatus] = useState<RepoServerStatus | null>(null);
@@ -239,9 +241,35 @@ export function App() {
     setBlueprint(bp);
   };
 
+  const normalizeSiteUrl = (raw: string) => {
+    const t = raw.trim();
+    if (!t) return '';
+    return /^https?:\/\//i.test(t) ? t : `https://${t}`;
+  };
+
   const handleStartPick = async (fieldKey: string) => {
+    if (!fieldKey) {
+      setPickerField(null);
+      if (isTauriEnv() && browserActive) {
+        await studioApi.setPickerMode(false, '').catch(() => {});
+      }
+      return;
+    }
     const next = pickerField === fieldKey ? null : fieldKey;
     setPickerField(next);
+    if (next && !browserActive) {
+      const target = normalizeSiteUrl(blueprint.meta.baseUrl || browserUrl);
+      if (target) {
+        setBrowserUrl(target);
+        setNavigateRequest({ url: target, seq: Date.now() });
+        setTimeout(() => {
+          if (isTauriEnv()) {
+            studioApi.setPickerMode(true, next).catch(() => {});
+          }
+        }, 1200);
+      }
+      return;
+    }
     if (isTauriEnv() && browserActive) {
       await studioApi.setPickerMode(Boolean(next), next || '').catch(() => {});
     }
@@ -268,11 +296,27 @@ export function App() {
     stage: 'popular' | 'latest' | 'search' | 'details' | 'entries' | 'content',
     target?: string,
   ) => {
+    let resolvedTarget = target;
+    if (!resolvedTarget && (stage === 'details' || stage === 'entries')) {
+      resolvedTarget = previewFeed?.items[0]?.url;
+    } else if (!resolvedTarget && stage === 'content') {
+      resolvedTarget = previewEntries?.[0]?.url;
+    }
+    if ((stage === 'details' || stage === 'entries' || stage === 'content') && !resolvedTarget) {
+      setStageError(
+        stage === 'content'
+          ? 'Paste a sample URL or run Test Popular + Test List first so XStudio knows which episode/chapter to test.'
+          : 'Paste a sample series URL or click Test Popular first.',
+      );
+      return;
+    }
+
+    setStageError(null);
     setIsTesting(true);
     setDrawerOpen(true);
     setDrawerTab('preview');
     try {
-      const res = await studioApi.previewStage(blueprint, stage, target || null, 1, cookies);
+      const res = await studioApi.previewStage(blueprint, stage, resolvedTarget || null, 1, cookies);
       if (stage === 'popular' || stage === 'latest' || stage === 'search') {
         setPreviewFeed(res as FeedPage);
       } else if (stage === 'details') {
@@ -289,6 +333,7 @@ export function App() {
         }
       }
     } catch (err) {
+      setStageError(String(err));
       setDrawerTab('logs');
       setBuildLogs((prev) => [...prev, `[Preview Error] ${String(err)}`]);
     } finally {
@@ -297,11 +342,13 @@ export function App() {
   };
 
   const handleRunHealthCheck = async () => {
+    setStageError(null);
     setIsTesting(true);
     try {
       const report = await studioApi.runHealthCheck(blueprint, 'one', cookies);
       setHealthReport(report);
     } catch (err) {
+      setStageError(String(err));
       setDrawerOpen(true);
       setDrawerTab('logs');
       setBuildLogs((prev) => [...prev, `[Health Check Error] ${String(err)}`]);
@@ -335,8 +382,15 @@ export function App() {
   };
 
   const handleAutoDetect = async () => {
-    const targetUrl = browserUrl || blueprint.meta.baseUrl;
-    if (!targetUrl) return;
+    const rawTarget = blueprint.meta.baseUrl.trim() || browserUrl.trim();
+    const targetUrl = normalizeSiteUrl(rawTarget);
+    if (!targetUrl) {
+      setDetectError('Paste a website URL above first (e.g. https://example.com).');
+      return;
+    }
+    setDetectError(null);
+    setDetectionReport(null);
+    setBrowserUrl(targetUrl);
     setIsDetecting(true);
     try {
       if (!isTauriEnv()) {
@@ -353,17 +407,19 @@ export function App() {
           urlSelector: 'a',
           coverSelector: 'img',
           nextPageSelector: "a[rel='next'], a.next-page",
-          searchUrlTemplate: `${blueprint.meta.baseUrl.replace(/\/$/, '')}/search?q={{query}}`,
-          hints: ['Run in the Tauri desktop app to scan live target websites with your synced cookies.'],
+          searchUrlTemplate: `${targetUrl.replace(/\/$/, '')}/search?q={{query}}`,
+          hints: ['Run in XStudio.exe to scan live target websites.'],
         });
         return;
       }
       const rep = await studioApi.autoDetectSite(targetUrl, blueprint.http.userAgent || null, cookies);
       setDetectionReport(rep);
     } catch (err) {
-      setDrawerOpen(true);
-      setDrawerTab('logs');
-      setBuildLogs((prev) => [...prev, `[Auto-Detect Error] ${String(err)}`]);
+      const msg = String(err);
+      setDetectError(
+        `${msg} — Tip: click Open first to load the site in the right-hand browser, then click Auto-Detect again.`,
+      );
+      setBuildLogs((prev) => [...prev, `[Auto-Detect Error] ${msg}`]);
     } finally {
       setIsDetecting(false);
     }
@@ -568,7 +624,7 @@ export function App() {
   ];
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#090B10] text-slate-100">
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#09090B] text-[#FAFAFA]">
       <input
         ref={fileInputRef}
         type="file"
@@ -607,24 +663,40 @@ export function App() {
 
       <main className="flex flex-1 min-h-0">
         {/* Left Studio Panel */}
-        <aside className="flex w-[440px] xl:w-[490px] shrink-0 flex-col border-r border-white/10 bg-[#0D1018]">
+        <aside className="flex w-[420px] xl:w-[460px] shrink-0 flex-col border-r border-[#27272A] bg-[#0C0C0E]">
           {mode === 'easy' ? (
             <EasyWizard
               blueprint={blueprint}
-              onChange={setBlueprint}
+              onChange={(next) => {
+                setBlueprint(next);
+                if (!browserActive && next.meta.baseUrl !== blueprint.meta.baseUrl) {
+                  setBrowserUrl(next.meta.baseUrl);
+                }
+              }}
               step={wizardStep}
-              onStepChange={setWizardStep}
+              onStepChange={(s) => {
+                setWizardStep(s);
+                setStageError(null);
+              }}
               pickerField={pickerField}
               onStartPick={handleStartPick}
               onOpenUrlInBrowser={(u) => {
-                setBrowserUrl(u);
-                setNavigateRequest({ url: u, seq: Date.now() });
+                const target = normalizeSiteUrl(u);
+                if (!target) {
+                  setDetectError('Enter a website URL first.');
+                  return;
+                }
+                setDetectError(null);
+                setBrowserUrl(target);
+                setNavigateRequest({ url: target, seq: Date.now() });
               }}
               onAutoDetect={handleAutoDetect}
               isDetecting={isDetecting}
+              detectError={detectError}
               detectionReport={detectionReport}
               onApplyDetection={handleApplyDetection}
               onTestStage={handleTestStage}
+              stageError={stageError}
               onRunHealthCheck={handleRunHealthCheck}
               healthReport={healthReport}
               isTesting={isTesting}

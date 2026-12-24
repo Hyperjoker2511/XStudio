@@ -1,3 +1,5 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import type {
   Blueprint,
   BuildResult,
@@ -23,9 +25,8 @@ export function isTauriEnv(): boolean {
 
 async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!isTauriEnv()) {
-    throw new Error(`Tauri runtime not active (called ${cmd})`);
+    throw new Error(`Desktop runtime not active (called ${cmd}). Open XStudio.exe to use native features.`);
   }
-  const { invoke } = await import('@tauri-apps/api/core');
   return invoke<T>(cmd, args);
 }
 
@@ -36,7 +37,6 @@ export async function listenEvent<T>(
   if (!isTauriEnv()) {
     return () => {};
   }
-  const { listen } = await import('@tauri-apps/api/event');
   return listen<T>(eventName, (event) => handler(event.payload));
 }
 
@@ -102,7 +102,8 @@ export const studioApi = {
     url: string,
     bounds: { x: number; y: number; width: number; height: number },
     userAgent?: string,
-  ) => tauriInvoke<void>('open_target_browser', { url, bounds, userAgent }),
+    popout?: boolean,
+  ) => tauriInvoke<void>('open_target_browser', { url, bounds, userAgent, popout }),
 
   resizeTargetBrowser: (bounds: { x: number; y: number; width: number; height: number }) =>
     tauriInvoke<void>('resize_target_browser', { bounds }),

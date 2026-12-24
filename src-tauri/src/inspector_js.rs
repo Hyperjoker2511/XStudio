@@ -269,5 +269,23 @@ pub const TARGET_WEBVIEW_INIT_JS: &str = r####"
     });
     return origXhrSend.apply(this, arguments);
   };
+
+  window.__studioRequestDomSnapshot = function () {
+    try {
+      const clone = document.documentElement ? document.documentElement.cloneNode(true) : null;
+      if (clone) {
+        clone.querySelectorAll("style, svg path, noscript").forEach((n) => n.remove());
+        clone.querySelectorAll("script").forEach((s) => {
+          if (s.id !== "__NEXT_DATA__" && s.id !== "__NUXT_DATA__") {
+            s.textContent = "";
+          }
+        });
+      }
+      const html = (clone ? clone.outerHTML : document.body ? document.body.outerHTML : "").slice(0, 120000);
+      sendToStudio("dom", { url: window.location.href, html });
+    } catch (_) {
+      sendToStudio("dom", { url: window.location.href, html: "" });
+    }
+  };
 })();
 "####;

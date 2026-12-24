@@ -31,23 +31,25 @@ export function CommandPalette({ open, onClose, actions }: CommandPaletteProps) 
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/70 backdrop-blur-sm pt-24 p-4"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/75 pt-24 p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md overflow-hidden rounded-2xl border border-white/15 bg-[#10141F] shadow-2xl"
+        className="w-full max-w-md overflow-hidden rounded-xl border border-[#27272A] bg-[#111113] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-2 border-b border-white/10 px-3.5 py-2.5">
-          <Search className="h-4 w-4 text-slate-400" />
+        <div className="flex items-center gap-2 border-b border-[#27272A] px-3.5 py-2.5">
+          <Search className="h-4 w-4 text-[#71717A]" />
           <input
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Type a command..."
-            className="w-full bg-transparent text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
+            className="w-full bg-transparent text-xs text-white placeholder:text-[#52525B] focus:outline-none"
           />
-          <kbd className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-slate-400">Esc</kbd>
+          <kbd className="rounded border border-[#27272A] bg-[#18181B] px-1.5 py-0.5 text-[10px] text-[#A1A1AA]">
+            Esc
+          </kbd>
         </div>
         <div className="max-h-72 overflow-y-auto p-1.5">
           {filtered.map((a) => (
@@ -57,17 +59,17 @@ export function CommandPalette({ open, onClose, actions }: CommandPaletteProps) 
                 a.run();
                 onClose();
               }}
-              className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs text-slate-200 hover:bg-indigo-500/20 hover:text-indigo-200 transition-colors"
+              className="flex w-full items-center justify-between rounded-md px-3 py-2 text-left text-xs text-[#E4E4E7] hover:bg-[#1E1E22] hover:text-white transition-colors"
             >
               <span className="flex items-center gap-2">
-                <Command className="h-3.5 w-3.5 text-slate-500" />
+                <Command className="h-3.5 w-3.5 text-[#71717A]" />
                 {a.label}
               </span>
-              {a.hint && <span className="text-[10px] text-slate-500">{a.hint}</span>}
+              {a.hint && <span className="text-[10px] text-[#71717A]">{a.hint}</span>}
             </button>
           ))}
           {filtered.length === 0 && (
-            <div className="py-6 text-center text-xs text-slate-500">No matching commands</div>
+            <div className="py-6 text-center text-xs text-[#71717A]">No matching commands</div>
           )}
         </div>
       </div>

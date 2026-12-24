@@ -9,15 +9,18 @@ use aniyomi_android_builder::{
 use aniyomi_blueprint::{Blueprint, TargetFormat, ValidationReport};
 use aniyomi_codegen::{generate_android_project, generate_lnreader_js};
 use aniyomi_engine::{
-    auto_detect_site as engine_auto_detect_site, friendly_stage_hint, BlueprintRunner,
-    CookieEntry, HealthReport, SiteDetectionReport,
+    auto_detect_site as engine_auto_detect_site, detect_from_html, friendly_stage_hint,
+    BlueprintRunner, CookieEntry, HealthReport, SiteDetectionReport,
 };
 use repo_server::{start_static_repo_server, RepoServerStatus, RunningRepoServer};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewBuilder, WebviewUrl};
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewBuilder, WebviewUrl,
+    WebviewWindowBuilder,
+};
 use url::Url;
 
 const TARGET_WEBVIEW_LABEL: &str = "target-browser";
@@ -27,6 +30,7 @@ const BRIDGE_PREFIX: &str = "__ANIYOMI_STUDIO_MSG__:";
 struct StudioState {
     last_url: Mutex<String>,
     repo_server: tokio::sync::Mutex<Option<RunningRepoServer>>,
+    dom_tx: Mutex<Option<tokio::sync::oneshot::Sender<(String, String)>>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -152,13 +156,65 @@ async fn preview_stage(
     result.map_err(|err| format!("{err}\nTip: {}", friendly_stage_hint(&stage, &err)))
 }
 
+fn normalize_target_url(raw: &str) -> Result<Url, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a website URL first.".into());
+    }
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    Url::parse(&with_scheme).map_err(|e| format!("Invalid URL `{trimmed}`: {e}"))
+}
+
 #[tauri::command]
 async fn auto_detect_site(
+    app: AppHandle,
+    state: State<'_, StudioState>,
     url: String,
     user_agent: Option<String>,
     cookies: Vec<CookieEntry>,
 ) -> Result<SiteDetectionReport, String> {
-    engine_auto_detect_site(&url, user_agent.as_deref(), &cookies)
+    let parsed = normalize_target_url(&url)?;
+
+    // If the embedded browser is open on this host, scan the live rendered DOM first
+    if let Some(wv) = app.get_webview(TARGET_WEBVIEW_LABEL) {
+        let same_host = wv
+            .url()
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.to_string()))
+            .zip(parsed.host_str())
+            .map(|(a, b)| a.eq_ignore_ascii_case(b))
+            .unwrap_or(false);
+
+        if same_host {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            {
+                let mut guard = state.dom_tx.lock().unwrap();
+                *guard = Some(tx);
+            }
+            if wv
+                .eval("window.__studioRequestDomSnapshot && window.__studioRequestDomSnapshot();")
+                .is_ok()
+            {
+                if let Ok(Ok((dom_url, dom_html))) =
+                    tokio::time::timeout(std::time::Duration::from_millis(2500), rx).await
+                {
+                    if dom_html.len() > 200 {
+                        let report = detect_from_html(&dom_url, &dom_html, 200);
+                        if report.matched_cards_count > 0 || !report.challenge_detected {
+                            return Ok(report);
+                        }
+                    }
+                }
+            }
+            let _ = state.dom_tx.lock().unwrap().take();
+        }
+    }
+
+    engine_auto_detect_site(parsed.as_str(), user_agent.as_deref(), &cookies)
         .await
         .map_err(|e| e.to_string())
 }
@@ -419,103 +475,148 @@ async fn get_repo_server_status(state: State<'_, StudioState>) -> Result<RepoSer
     })
 }
 
+fn handle_bridge_title(app: &AppHandle, title: &str) {
+    if let Some(raw_json) = title.strip_prefix(BRIDGE_PREFIX) {
+        if let Ok(env) = serde_json::from_str::<BridgeEnvelope>(raw_json) {
+            match env.kind.as_str() {
+                "pick" => {
+                    let _ = app.emit("studio://element-picked", env.payload);
+                }
+                "net" => {
+                    let _ = app.emit("studio://network-captured", env.payload);
+                }
+                "dom" => {
+                    let u = env
+                        .payload
+                        .get("url")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let h = env
+                        .payload
+                        .get("html")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if let Some(tx) = app.state::<StudioState>().dom_tx.lock().unwrap().take() {
+                        let _ = tx.send((u, h));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 #[tauri::command]
-fn open_target_browser(
+async fn open_target_browser(
     app: AppHandle,
     state: State<'_, StudioState>,
     url: String,
     bounds: WebViewBounds,
     user_agent: Option<String>,
+    popout: Option<bool>,
 ) -> Result<(), String> {
-    if let Some(existing) = app.get_webview(TARGET_WEBVIEW_LABEL) {
-        let parsed = Url::parse(&url).map_err(|e| e.to_string())?;
+    let parsed = normalize_target_url(&url)?;
+    *state.last_url.lock().unwrap() = parsed.to_string();
+
+    if popout == Some(true) {
+        if let Some(existing) = app.get_webview(TARGET_WEBVIEW_LABEL) {
+            let _ = existing.close();
+        }
+    } else if let Some(existing) = app.get_webview(TARGET_WEBVIEW_LABEL) {
         existing.navigate(parsed).map_err(|e| e.to_string())?;
-        existing
-            .set_position(LogicalPosition::new(bounds.x, bounds.y))
-            .map_err(|e| e.to_string())?;
-        existing
-            .set_size(LogicalSize::new(bounds.width, bounds.height))
-            .map_err(|e| e.to_string())?;
+        if app.get_webview_window(TARGET_WEBVIEW_LABEL).is_none() {
+            let _ = existing.set_position(LogicalPosition::new(bounds.x.max(0.0), bounds.y.max(0.0)));
+            let _ = existing.set_size(LogicalSize::new(bounds.width.max(200.0), bounds.height.max(200.0)));
+        }
+        let _ = existing.set_focus();
         return Ok(());
     }
 
-    let window = app
-        .get_window("main")
-        .ok_or_else(|| "Main window not found".to_string())?;
-    let parsed = Url::parse(&url).map_err(|e| e.to_string())?;
-    *state.last_url.lock().unwrap() = url;
+    let ua = user_agent
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".into()
+        });
 
+    if popout != Some(true) {
+        if let Some(window) = app.get_window("main") {
+            let app_for_title = app.clone();
+            let app_for_nav = app.clone();
+            let builder = WebviewBuilder::new(TARGET_WEBVIEW_LABEL, WebviewUrl::External(parsed.clone()))
+                .initialization_script(inspector_js::TARGET_WEBVIEW_INIT_JS)
+                .user_agent(&ua)
+                .on_document_title_changed(move |_wv, title| {
+                    handle_bridge_title(&app_for_title, &title);
+                })
+                .on_navigation(move |nav_url| {
+                    let _ = app_for_nav.emit("studio://browser-navigated", nav_url.to_string());
+                    true
+                });
+
+            if let Ok(wv) = window.add_child(
+                builder,
+                LogicalPosition::new(bounds.x.max(0.0), bounds.y.max(0.0)),
+                LogicalSize::new(bounds.width.max(200.0), bounds.height.max(200.0)),
+            ) {
+                let _ = wv.set_focus();
+                return Ok(());
+            }
+        }
+    }
+
+    // Dedicated browser window (used for Pop Out or automatic fallback if child WebView cannot attach)
     let app_for_title = app.clone();
     let app_for_nav = app.clone();
-
-    let mut builder = WebviewBuilder::new(TARGET_WEBVIEW_LABEL, WebviewUrl::External(parsed))
+    let win_builder = WebviewWindowBuilder::new(&app, TARGET_WEBVIEW_LABEL, WebviewUrl::External(parsed))
+        .title("XStudio Browser")
+        .inner_size(980.0, 740.0)
         .initialization_script(inspector_js::TARGET_WEBVIEW_INIT_JS)
+        .user_agent(&ua)
         .on_document_title_changed(move |_wv, title| {
-            if let Some(raw_json) = title.strip_prefix(BRIDGE_PREFIX) {
-                if let Ok(env) = serde_json::from_str::<BridgeEnvelope>(raw_json) {
-                    match env.kind.as_str() {
-                        "pick" => {
-                            let _ = app_for_title.emit("studio://element-picked", env.payload);
-                        }
-                        "net" => {
-                            let _ = app_for_title.emit("studio://network-captured", env.payload);
-                        }
-                        _ => {}
-                    }
-                }
-            }
+            handle_bridge_title(&app_for_title, &title);
         })
         .on_navigation(move |nav_url| {
             let _ = app_for_nav.emit("studio://browser-navigated", nav_url.to_string());
             true
         });
 
-    if let Some(ua) = user_agent {
-        builder = builder.user_agent(&ua);
-    } else {
-        builder = builder.user_agent(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        );
-    }
-
-    window
-        .add_child(
-            builder,
-            LogicalPosition::new(bounds.x, bounds.y),
-            LogicalSize::new(bounds.width, bounds.height),
-        )
-        .map_err(|e| e.to_string())?;
-
+    let win = win_builder.build().map_err(|e| e.to_string())?;
+    let _ = win.set_focus();
     Ok(())
 }
 
 #[tauri::command]
-fn resize_target_browser(app: AppHandle, bounds: WebViewBounds) -> Result<(), String> {
+async fn resize_target_browser(app: AppHandle, bounds: WebViewBounds) -> Result<(), String> {
+    if app.get_webview_window(TARGET_WEBVIEW_LABEL).is_some() {
+        return Ok(());
+    }
     if let Some(wv) = app.get_webview(TARGET_WEBVIEW_LABEL) {
-        wv.set_position(LogicalPosition::new(bounds.x, bounds.y))
+        wv.set_position(LogicalPosition::new(bounds.x.max(0.0), bounds.y.max(0.0)))
             .map_err(|e| e.to_string())?;
-        wv.set_size(LogicalSize::new(bounds.width, bounds.height))
+        wv.set_size(LogicalSize::new(bounds.width.max(0.0), bounds.height.max(0.0)))
             .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
 
 #[tauri::command]
-fn navigate_target_browser(
+async fn navigate_target_browser(
     app: AppHandle,
     state: State<'_, StudioState>,
     url: String,
 ) -> Result<(), String> {
+    let parsed = normalize_target_url(&url)?;
     let wv = app
         .get_webview(TARGET_WEBVIEW_LABEL)
         .ok_or_else(|| "Target browser is not open".to_string())?;
-    let parsed = Url::parse(&url).map_err(|e| e.to_string())?;
-    *state.last_url.lock().unwrap() = url;
+    *state.last_url.lock().unwrap() = parsed.to_string();
     wv.navigate(parsed).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn target_browser_back(app: AppHandle) -> Result<(), String> {
+async fn target_browser_back(app: AppHandle) -> Result<(), String> {
     if let Some(wv) = app.get_webview(TARGET_WEBVIEW_LABEL) {
         wv.eval("window.history.back()").map_err(|e| e.to_string())?;
     }
@@ -523,7 +624,7 @@ fn target_browser_back(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn target_browser_forward(app: AppHandle) -> Result<(), String> {
+async fn target_browser_forward(app: AppHandle) -> Result<(), String> {
     if let Some(wv) = app.get_webview(TARGET_WEBVIEW_LABEL) {
         wv.eval("window.history.forward()")
             .map_err(|e| e.to_string())?;
@@ -532,7 +633,7 @@ fn target_browser_forward(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn target_browser_reload(app: AppHandle) -> Result<(), String> {
+async fn target_browser_reload(app: AppHandle) -> Result<(), String> {
     if let Some(wv) = app.get_webview(TARGET_WEBVIEW_LABEL) {
         wv.eval("window.location.reload()")
             .map_err(|e| e.to_string())?;
@@ -541,15 +642,17 @@ fn target_browser_reload(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn close_target_browser(app: AppHandle) -> Result<(), String> {
-    if let Some(wv) = app.get_webview(TARGET_WEBVIEW_LABEL) {
+async fn close_target_browser(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window(TARGET_WEBVIEW_LABEL) {
+        win.close().map_err(|e| e.to_string())?;
+    } else if let Some(wv) = app.get_webview(TARGET_WEBVIEW_LABEL) {
         wv.close().map_err(|e| e.to_string())?;
     }
     Ok(())
 }
 
 #[tauri::command]
-fn set_picker_mode(app: AppHandle, enabled: bool, target_field: String) -> Result<(), String> {
+async fn set_picker_mode(app: AppHandle, enabled: bool, target_field: String) -> Result<(), String> {
     if let Some(wv) = app.get_webview(TARGET_WEBVIEW_LABEL) {
         let field_lit = serde_json::to_string(&target_field).unwrap_or_else(|_| "\"\"".into());
         let js = format!("window.__studioSetPicker && window.__studioSetPicker({enabled}, {field_lit});");
@@ -559,11 +662,11 @@ fn set_picker_mode(app: AppHandle, enabled: bool, target_field: String) -> Resul
 }
 
 #[tauri::command]
-fn sync_browser_session(app: AppHandle, url: String) -> Result<SessionSyncResponse, String> {
+async fn sync_browser_session(app: AppHandle, url: String) -> Result<SessionSyncResponse, String> {
+    let parsed = normalize_target_url(&url)?;
     let wv = app
         .get_webview(TARGET_WEBVIEW_LABEL)
         .ok_or_else(|| "Target browser is not open".to_string())?;
-    let parsed = Url::parse(&url).map_err(|e| e.to_string())?;
     let raw_cookies = wv.cookies_for_url(parsed.clone()).map_err(|e| e.to_string())?;
 
     let cookies = raw_cookies
