@@ -196,8 +196,8 @@ class {class_name} : AnimeHttpSource(), AnimeCatalogueSource {{
             val sf = animeCfg.getJSONObject("serverFields")
             sItems.mapNotNull {{ item ->
                 val sUrl = runtime.extractItemField(item, sf.optJSONObject("url"), sCtx)
-                if (sUrl.isEmpty()) null else runtime.extractItemField(item, sf.optJSONObject("name"), sCtx) to sUrl
-            }}
+                if (sUrl.isEmpty()) null else runtime.extractItemField(item, sf.optJSONObject("name"), sCtx).ifEmpty {{ "Default" }} to sUrl
+            }}.ifEmpty {{ listOf("Default" to fullEpUrl) }}
         }} else {{
             listOf("Default" to fullEpUrl)
         }}

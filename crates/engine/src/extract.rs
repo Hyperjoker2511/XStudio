@@ -61,6 +61,14 @@ pub fn resolve_url_against_base(base_url: &str, raw: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
+    if trimmed.starts_with("//") {
+        let scheme = Url::parse(base_url)
+            .ok()
+            .map(|u| u.scheme().to_string())
+            .filter(|s| s == "http" || s == "https")
+            .unwrap_or_else(|| "https".into());
+        return format!("{scheme}:{trimmed}");
+    }
     if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         return trimmed.to_string();
     }
@@ -168,6 +176,27 @@ pub fn apply_transforms(
     Ok(cur)
 }
 
+fn clean_attr_url_value(attr_name: &str, raw: &str) -> String {
+    let trimmed = raw.trim();
+    if attr_name.ends_with("srcset") {
+        return trimmed
+            .split(',')
+            .next()
+            .and_then(|part| part.split_whitespace().next())
+            .unwrap_or("")
+            .to_string();
+    }
+    if attr_name.eq_ignore_ascii_case("style") && trimmed.contains("url(") {
+        if let Some(start) = trimmed.find("url(") {
+            let rest = &trimmed[start + 4..];
+            if let Some(end) = rest.find(')') {
+                return rest[..end].trim().trim_matches(|c| c == '\'' || c == '"').to_string();
+            }
+        }
+    }
+    raw.to_string()
+}
+
 fn read_element_attr(el: ElementRef<'_>, attr_spec: Option<&str>) -> String {
     let spec = attr_spec.unwrap_or("text").trim();
     if spec.is_empty() || spec.eq_ignore_ascii_case("text") {
@@ -181,8 +210,9 @@ fn read_element_attr(el: ElementRef<'_>, attr_spec: Option<&str>) -> String {
     }
     for attr_name in spec.split('|').map(str::trim) {
         if let Some(val) = el.value().attr(attr_name) {
-            if !val.trim().is_empty() {
-                return val.to_string();
+            let cleaned = clean_attr_url_value(attr_name, val);
+            if !cleaned.trim().is_empty() {
+                return cleaned;
             }
         }
     }

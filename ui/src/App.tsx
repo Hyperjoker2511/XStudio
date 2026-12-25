@@ -474,11 +474,18 @@ export function App() {
         ? `eu.kanade.tachiyomi.extension.${bp.meta.lang}.${cleanSlug}`
         : `org.aniyomistudio.novel.${bp.meta.lang}.${cleanSlug}`;
 
+    const COVER_ATTRS = 'data-src|data-lazy-src|data-original|data-cfsrc|data-echo|src|srcset';
+
     if (bp.feeds.popular) {
       const req = bp.feeds.popular.pipeline.find((p) => p.type === 'http_request');
-      if (req && req.type === 'http_request' && scannedUrl) {
-        req.method = 'GET';
-        req.url = scannedUrl;
+      if (req && req.type === 'http_request') {
+        if (rep.nextPageUrlTemplate) {
+          req.method = 'GET';
+          req.url = rep.nextPageUrlTemplate;
+        } else if (scannedUrl) {
+          req.method = 'GET';
+          req.url = scannedUrl;
+        }
       }
       if (rep.popularSelector) {
         const ext = bp.feeds.popular.pipeline.find((p) => p.type === 'extract_html');
@@ -497,15 +504,54 @@ export function App() {
         if (rep.coverSelector) {
           bp.feeds.popular.fields.cover = {
             selector: rep.coverSelector,
-            attr: 'data-src|src',
+            attr: COVER_ATTRS,
             transforms: [{ op: 'prepend_base' }],
           };
         }
         if (rep.nextPageSelector) {
           bp.feeds.popular.hasNextSelector = rep.nextPageSelector;
         }
+      } else if (rep.scriptSelector && rep.scriptItemsPath) {
+        const httpStep =
+          req ||
+          ({
+            type: 'http_request' as const,
+            method: 'GET' as const,
+            url: scannedUrl || '{{baseUrl}}',
+            saveAs: 'page',
+          });
+        bp.feeds.popular.pipeline = [
+          httpStep,
+          {
+            type: 'extract_script_json',
+            sourceVar: 'page',
+            scriptSelector: rep.scriptSelector,
+            captureGroup: 1,
+            saveAs: 'ssr_json',
+          },
+          {
+            type: 'extract_json',
+            sourceVar: 'ssr_json',
+            itemsPath: rep.scriptItemsPath,
+            saveAs: 'items',
+          },
+        ];
+        if (rep.scriptTitlePath) {
+          bp.feeds.popular.fields.title = { jsonPath: rep.scriptTitlePath, transforms: [{ op: 'trim' }] };
+        }
+        if (rep.scriptUrlPath) {
+          bp.feeds.popular.fields.url = { jsonPath: rep.scriptUrlPath, transforms: [{ op: 'prepend_base' }] };
+        }
+        if (rep.scriptCoverPath) {
+          bp.feeds.popular.fields.cover = { jsonPath: rep.scriptCoverPath, transforms: [{ op: 'prepend_base' }] };
+        }
+      }
+
+      if (bp.feeds.latest) {
+        bp.feeds.latest = structuredClone(bp.feeds.popular);
       }
     }
+
     if (bp.feeds.search && rep.searchUrlTemplate) {
       const req = bp.feeds.search.pipeline.find((p) => p.type === 'http_request');
       if (req && req.type === 'http_request') {
@@ -531,7 +577,7 @@ export function App() {
     if (rep.detailsCoverSelector) {
       bp.details.fields.cover = {
         selector: rep.detailsCoverSelector,
-        attr: 'data-src|src',
+        attr: COVER_ATTRS,
         transforms: [{ op: 'prepend_base' }],
       };
     }
@@ -567,6 +613,17 @@ export function App() {
         };
       }
     }
+    if (bp.meta.mediaType === 'anime' && bp.content.anime && rep.animeServerSelector) {
+      const srvExt = bp.content.anime.serverPipeline.find((p) => p.type === 'extract_html');
+      if (srvExt && srvExt.type === 'extract_html') srvExt.itemSelector = rep.animeServerSelector;
+      if (bp.content.anime.serverFields && rep.animeServerAttr) {
+        bp.content.anime.serverFields.url = {
+          selector: ':self',
+          attr: rep.animeServerAttr,
+          transforms: [{ op: 'prepend_base' }],
+        };
+      }
+    }
 
     setBlueprint(bp);
     setWizardStep(2);
@@ -576,6 +633,7 @@ export function App() {
     stage: 'details' | 'entries' | 'content',
     explicitTarget?: string,
   ) => {
+    const COVER_ATTRS = 'data-src|data-lazy-src|data-original|data-cfsrc|data-echo|src|srcset';
     const rawTarget =
       explicitTarget?.trim() ||
       testTargetUrl.trim() ||
@@ -610,6 +668,7 @@ export function App() {
             entriesUrlSelector: 'a',
             entriesCount: 12,
             animeServerSelector: '.server-btn, .server-item',
+            animeServerAttr: 'data-embed|data-video|data-src|src|href',
             mangaPageSelector: '.reading-content img',
             novelContentSelector: '#chapter-content, .reading-content',
             hints: ['Preview Auto-Fill applied'],
@@ -626,7 +685,7 @@ export function App() {
           if (rep.detailsCoverSelector) {
             bp.details.fields.cover = {
               selector: rep.detailsCoverSelector,
-              attr: 'data-src|src',
+              attr: COVER_ATTRS,
               transforms: [{ op: 'prepend_base' }],
             };
             matchedSomething = true;
@@ -675,11 +734,18 @@ export function App() {
           if (bp.meta.mediaType === 'anime' && bp.content.anime && rep.animeServerSelector) {
             const srvExt = bp.content.anime.serverPipeline.find((p) => p.type === 'extract_html');
             if (srvExt && srvExt.type === 'extract_html') srvExt.itemSelector = rep.animeServerSelector;
+            if (bp.content.anime.serverFields && rep.animeServerAttr) {
+              bp.content.anime.serverFields.url = {
+                selector: ':self',
+                attr: rep.animeServerAttr,
+                transforms: [{ op: 'prepend_base' }],
+              };
+            }
             matchedSomething = true;
           } else if (bp.meta.mediaType === 'manga' && bp.content.manga && rep.mangaPageSelector) {
             bp.content.manga.imageUrl = {
               selector: rep.mangaPageSelector,
-              attr: 'data-src|src',
+              attr: COVER_ATTRS,
               transforms: [{ op: 'prepend_base' }],
             };
             matchedSomething = true;

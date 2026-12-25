@@ -128,9 +128,10 @@ async fn preview_stage(
                     let servers = runner
                         .fetch_anime_servers(&url)
                         .await
-                        .map_err(|e| e.to_string())?;
+                        .unwrap_or_default();
+                    let active_srv = servers.iter().find(|s| !s.url.trim().is_empty());
                     let videos = runner
-                        .fetch_anime_videos(&url, servers.first())
+                        .fetch_anime_videos(&url, active_srv)
                         .await
                         .map_err(|e| e.to_string())?;
                     Ok(serde_json::json!({ "servers": servers, "videos": videos }))

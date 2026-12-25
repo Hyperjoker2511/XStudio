@@ -525,4 +525,83 @@ mod tests {
         );
         assert_eq!(spa.architecture, "React / Vite SPA");
     }
+
+    #[tokio::test]
+    async fn universal_iframe_srcset_pagination_and_script_catalog_work() {
+        // 1. Test pagination URL template, server attr detection, and __NEXT_DATA__ JSON catalog discovery
+        let ssr_html = r#"
+            <html>
+              <head>
+                <script id="__NEXT_DATA__" type="application/json">
+                  {"props":{"pageProps":{"trending":[{"title":"Next Anime","slug":"/anime/next-1","cover":"//cdn.example.com/poster.jpg"},{"title":"Next Two","slug":"/anime/next-2","cover":"//cdn.example.com/poster2.jpg"}]}}}
+                </script>
+              </head>
+              <body>
+                <a class="next-page" href="/catalog?page=2">Next</a>
+                <button class="server-btn" data-video="/player/99">Mirror 1</button>
+              </body>
+            </html>
+        "#;
+        let rep = detect_from_html("https://next.example/catalog", ssr_html, 200);
+        assert_eq!(
+            rep.next_page_url_template.as_deref(),
+            Some("https://next.example/catalog?page={{page}}")
+        );
+        assert_eq!(rep.anime_server_attr.as_deref(), Some("data-video"));
+        assert_eq!(rep.script_selector.as_deref(), Some("script#__NEXT_DATA__"));
+        assert_eq!(
+            rep.script_items_path.as_deref(),
+            Some("$.props.pageProps.trending[*]")
+        );
+        assert_eq!(rep.script_title_path.as_deref(), Some("$.title"));
+        assert_eq!(rep.script_url_path.as_deref(), Some("$.slug"));
+        assert_eq!(rep.script_cover_path.as_deref(), Some("$.cover"));
+
+        // 2. Test srcset & protocol-relative // CDN URL cleaning in manga pages
+        let mut manga_bp = example_manga_blueprint();
+        manga_bp.meta.base_url = "https://manga.example.com".into();
+        if let Some(m) = manga_bp.content.manga.as_mut() {
+            m.image_url.attr = Some("srcset|data-src|src".into());
+        }
+        let mock = Arc::new(MockTransport::new());
+        mock.register(
+            HttpMethod::Get,
+            "https://manga.example.com/read/1",
+            r#"<div class="reader"><img class="page" srcset="//cdn.example.com/p1-800.webp 800w, //cdn.example.com/p1-1200.webp 1200w" /></div>"#,
+        )
+        .await;
+        let pages = BlueprintRunner::with_transport(manga_bp, mock.clone(), None)
+            .fetch_manga_pages("https://manga.example.com/read/1")
+            .await
+            .unwrap();
+        assert_eq!(pages[0].image_url, "https://cdn.example.com/p1-800.webp");
+
+        // 3. Test 1-hop iframe follower with packed JS inside the iframe
+        let mut anime_bp = example_anime_blueprint();
+        anime_bp.content.anime.as_mut().unwrap().server_pipeline.clear();
+        anime_bp.content.anime.as_mut().unwrap().video_pipeline = vec![PipelineStep::HostResolve {
+            id: None,
+            url_var: "serverUrl".into(),
+            preset_id: None,
+            save_as: "videos".into(),
+        }];
+        mock.register(
+            HttpMethod::Get,
+            "https://anime.example.com/watch/ep-7",
+            r#"<html><body><iframe src="https://embed.example.net/v/777"></iframe></body></html>"#,
+        )
+        .await;
+        mock.register(
+            HttpMethod::Get,
+            "https://embed.example.net/v/777",
+            r#"<script>eval(function(p,a,c,k,e,d){return p}('0("https://hls.example.net/stream/index.m3u8");',1,1,'play'.split('|'),0,{}))</script>"#,
+        )
+        .await;
+        let videos = BlueprintRunner::with_transport(anime_bp, mock, None)
+            .fetch_anime_videos("https://anime.example.com/watch/ep-7", None)
+            .await
+            .unwrap();
+        assert_eq!(videos.len(), 1);
+        assert_eq!(videos[0].url, "https://hls.example.net/stream/index.m3u8");
+    }
 }

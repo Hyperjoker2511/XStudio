@@ -356,6 +356,13 @@ export interface SiteDetectionReport {
   novelContentSelector?: string;
   mangaPageSelector?: string;
   animeServerSelector?: string;
+  animeServerAttr?: string;
+  nextPageUrlTemplate?: string;
+  scriptSelector?: string;
+  scriptItemsPath?: string;
+  scriptTitlePath?: string;
+  scriptUrlPath?: string;
+  scriptCoverPath?: string;
   sampleItemUrl?: string;
   hints: string[];
 }

@@ -82,11 +82,62 @@ impl HostPresetRegistry {
             if !out.is_empty() {
                 return Ok(out);
             }
+
+            let media_tag_re = Regex::new(
+                r#"(?i)<(?:video|source)[^>]+src=["'](https?://[^"'\s<>]+)["']"#,
+            )?;
+            for caps in media_tag_re.captures_iter(&normalized) {
+                if let Some(m) = caps.get(1) {
+                    let found = m.as_str().to_string();
+                    if !seen.contains(&found) {
+                        seen.push(found.clone());
+                        out.push(VideoSource {
+                            url: found,
+                            quality: "Direct Video".into(),
+                            headers: BTreeMap::new(),
+                            subtitles: Vec::new(),
+                        });
+                    }
+                }
+            }
+            if !out.is_empty() {
+                return Ok(out);
+            }
         }
 
         Err(EngineError::Extraction(format!(
             "No built-in direct stream pattern matched for '{url}'"
         )))
+    }
+
+    pub fn extract_iframe_embed(&self, parent_url: &str, body: &str) -> Option<String> {
+        let re = Regex::new(
+            r#"(?is)<iframe[^>]+(?:data-src|src)=["']((?:https?:)?//[^"'\s<>]+|/[^"'\s<>]+)["']"#,
+        )
+        .ok()?;
+        let base = url::Url::parse(parent_url).ok();
+        for caps in re.captures_iter(body) {
+            let raw = caps.get(1)?.as_str().trim();
+            let low = raw.to_lowercase();
+            if low.contains("googletagmanager")
+                || low.contains("doubleclick")
+                || low.contains("facebook.com")
+                || low.contains("disqus")
+                || low.contains("challenges.cloudflare")
+                || low.starts_with("about:")
+            {
+                continue;
+            }
+            if let Some(ref b) = base {
+                if let Ok(joined) = b.join(raw) {
+                    return Some(joined.to_string());
+                }
+            }
+            if raw.starts_with("http://") || raw.starts_with("https://") {
+                return Some(raw.to_string());
+            }
+        }
+        None
     }
 }
 

@@ -47,6 +47,20 @@ pub struct SiteDetectionReport {
     #[serde(default)]
     pub anime_server_selector: Option<String>,
     #[serde(default)]
+    pub anime_server_attr: Option<String>,
+    #[serde(default)]
+    pub next_page_url_template: Option<String>,
+    #[serde(default)]
+    pub script_selector: Option<String>,
+    #[serde(default)]
+    pub script_items_path: Option<String>,
+    #[serde(default)]
+    pub script_title_path: Option<String>,
+    #[serde(default)]
+    pub script_url_path: Option<String>,
+    #[serde(default)]
+    pub script_cover_path: Option<String>,
+    #[serde(default)]
     pub sample_item_url: Option<String>,
     pub hints: Vec<String>,
 }
@@ -215,12 +229,15 @@ pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionRepo
         ),
     };
 
-    // 3. Detect pagination next selector
+    // 3. Detect pagination next selector & paginated URL template
     let next_page_selector = KNOWN_NEXT_SELECTORS.iter().find_map(|sel| {
         Selector::parse(sel)
             .ok()
             .and_then(|s| doc.select(&s).next().map(|_| (*sel).to_string()))
     });
+    let next_page_url_template = next_page_selector
+        .as_deref()
+        .and_then(|sel| infer_pagination_url_template(&doc, sel, url));
     if let Some(ref next_sel) = next_page_selector {
         hints.push(format!("Detected pagination next link: `{next_sel}`."));
     }
@@ -253,7 +270,7 @@ pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionRepo
     }
 
     // 7. Detect media / reader content selectors
-    let (novel_content_selector, manga_page_selector, anime_server_selector) =
+    let (novel_content_selector, manga_page_selector, anime_server_selector, anime_server_attr) =
         detect_content_selectors(&doc);
     if let Some(ref s) = novel_content_selector {
         hints.push(format!("Detected novel reader body `{s}`."));
@@ -263,6 +280,19 @@ pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionRepo
     }
     if let Some(ref s) = anime_server_selector {
         hints.push(format!("Detected video server/embed selector `{s}`."));
+    }
+
+    // 8. Auto-discover SSR embedded JSON catalog when HTML has < 3 cards or JSON script is present
+    let (script_selector, script_items_path, script_title_path, script_url_path, script_cover_path) =
+        if matched_cards_count < 3 {
+            detect_script_catalog(&doc)
+        } else {
+            (None, None, None, None, None)
+        };
+    if let Some(ref path) = script_items_path {
+        hints.push(format!(
+            "Auto-discovered embedded JSON catalog array at `{path}`."
+        ));
     }
 
     let architecture = if challenge_detected {
@@ -309,6 +339,13 @@ pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionRepo
         novel_content_selector,
         manga_page_selector,
         anime_server_selector,
+        anime_server_attr,
+        next_page_url_template,
+        script_selector,
+        script_items_path,
+        script_title_path,
+        script_url_path,
+        script_cover_path,
         sample_item_url,
         hints,
     }
@@ -731,7 +768,14 @@ fn detect_entries_selectors(
     (None, None, None, 0)
 }
 
-fn detect_content_selectors(doc: &Html) -> (Option<String>, Option<String>, Option<String>) {
+fn detect_content_selectors(
+    doc: &Html,
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+) {
     const NOVEL_CANDIDATES: &[&str] = &[
         "#chapter-content",
         ".reading-content",
@@ -778,21 +822,145 @@ fn detect_content_selectors(doc: &Html) -> (Option<String>, Option<String>, Opti
         }
     });
 
-    let anime_server = first_present_selector(
-        doc,
-        &[
-            ".server-btn",
-            ".server-item",
-            ".servers-list .item",
-            ".ps_-block .server-item a",
-            ".link-server",
-            "button[data-embed]",
-            "button[data-src]",
-            "[data-video]",
-            ".mirror-btn",
-            "iframe[src]",
-        ],
-    );
+    let anime_candidates = [
+        ".server-btn",
+        ".server-item",
+        ".servers-list .item",
+        ".ps_-block .server-item a",
+        ".link-server",
+        "button[data-embed]",
+        "button[data-src]",
+        "[data-video]",
+        ".mirror-btn",
+        "iframe[src]",
+    ];
+    let mut anime_server = None;
+    let mut anime_attr = None;
+    for sel in anime_candidates {
+        let Ok(parsed) = Selector::parse(sel) else {
+            continue;
+        };
+        if let Some(el) = doc.select(&parsed).next() {
+            anime_server = Some(sel.to_string());
+            let attr = [
+                "data-video",
+                "data-embed",
+                "data-src",
+                "data-url",
+                "data-link",
+                "data-frame",
+                "src",
+                "href",
+            ]
+            .iter()
+            .find(|a| el.value().attr(a).map(|v| !v.trim().is_empty()).unwrap_or(false))
+            .map(|a| (*a).to_string())
+            .unwrap_or_else(|| "data-embed|data-video|data-src|src|href".into());
+            anime_attr = Some(attr);
+            break;
+        }
+    }
 
-    (novel, manga, anime_server)
+    (novel, manga, anime_server, anime_attr)
+}
+
+fn infer_pagination_url_template(doc: &Html, next_sel: &str, page_url: &str) -> Option<String> {
+    let sel = Selector::parse(next_sel).ok()?;
+    let href = doc.select(&sel).next()?.value().attr("href")?.trim();
+    if href.is_empty() || href.starts_with('#') || href.starts_with("javascript:") {
+        return None;
+    }
+    let resolved = Url::parse(page_url).ok()?.join(href).ok()?.to_string();
+    let re = regex::Regex::new(r"(?i)([?&](?:page|paged|p)=|/page/)(\d+)(/?)").ok()?;
+    if re.is_match(&resolved) {
+        let templated = re.replace(&resolved, "${1}{{page}}${3}").into_owned();
+        return Some(templated);
+    }
+    None
+}
+
+fn detect_script_catalog(
+    doc: &Html,
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+) {
+    for sel_str in [
+        "script#__NEXT_DATA__",
+        "script#initial-data",
+        "script#__INITIAL_STATE__",
+    ] {
+        let Ok(sel) = Selector::parse(sel_str) else {
+            continue;
+        };
+        let Some(script_el) = doc.select(&sel).next() else {
+            continue;
+        };
+        let raw_json: String = script_el.text().collect();
+        let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw_json.trim()) else {
+            continue;
+        };
+        if let Some((items_path, sample)) = find_json_catalog_array(&parsed, "$", 0) {
+            let pick = |candidates: &[&str]| -> Option<String> {
+                candidates
+                    .iter()
+                    .find(|c| sample.get(**c).is_some())
+                    .map(|c| format!("$.{c}"))
+            };
+            let title_path = pick(&["title", "name", "romaji", "english"]);
+            let url_path = pick(&["url", "slug", "id", "hid"]);
+            let cover_path = pick(&["cover", "poster", "image", "thumbnail", "coverImage"]);
+            return (
+                Some(sel_str.to_string()),
+                Some(format!("{items_path}[*]")),
+                title_path,
+                url_path,
+                cover_path,
+            );
+        }
+    }
+    (None, None, None, None, None)
+}
+
+fn find_json_catalog_array<'a>(
+    val: &'a serde_json::Value,
+    prefix: &str,
+    depth: usize,
+) -> Option<(String, &'a serde_json::Map<String, serde_json::Value>)> {
+    if depth > 5 {
+        return None;
+    }
+    match val {
+        serde_json::Value::Array(arr) if arr.len() >= 2 => {
+            let obj = arr.first()?.as_object()?;
+            let has_title = obj.contains_key("title") || obj.contains_key("name");
+            let has_link = obj.contains_key("url")
+                || obj.contains_key("slug")
+                || obj.contains_key("id")
+                || obj.contains_key("hid");
+            if has_title && has_link {
+                return Some((prefix.to_string(), obj));
+            }
+            None
+        }
+        serde_json::Value::Object(map) => {
+            for (k, v) in map {
+                let is_ident = !k.is_empty()
+                    && k.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+                if !is_ident {
+                    continue;
+                }
+                let next_prefix = format!("{prefix}.{k}");
+                if let Some(hit) = find_json_catalog_array(v, &next_prefix, depth + 1) {
+                    return Some(hit);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
 }

@@ -298,14 +298,14 @@ export function createStarterBlueprint(mediaType: MediaType): Blueprint {
         ],
         serversVar: 'servers',
         serverFields: {
-          name: { selector: 'button', transforms: [{ op: 'trim' }] },
-          url: { selector: 'button', attr: 'data-embed|data-url|href', transforms: [{ op: 'prepend_base' }] },
+          name: { selector: ':self', transforms: [{ op: 'trim' }] },
+          url: { selector: ':self', attr: 'data-video|data-embed|data-src|data-url|src|href', transforms: [{ op: 'prepend_base' }] },
         },
         videoPipeline: [{ type: 'host_resolve', urlVar: 'serverUrl', saveAs: 'videos' }],
         videosVar: 'videos',
         videoFields: {
-          url: { jsonPath: '$.url' },
-          quality: { jsonPath: '$.quality' },
+          url: { jsonPath: '$.url|$.file' },
+          quality: { jsonPath: '$.quality|$.label' },
         },
         requiredHeaders: { Referer: 'https://anime.example.com/' },
         useHostPresets: true,

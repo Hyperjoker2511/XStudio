@@ -648,7 +648,7 @@ impl BlueprintRunner {
             match self.blueprint.meta.media_type {
                 MediaType::Anime => match self.fetch_anime_servers(target_url).await {
                     Ok(servers) => {
-                        let srv = servers.first();
+                        let srv = servers.iter().find(|s| !s.url.trim().is_empty());
                         match self.fetch_anime_videos(target_url, srv).await {
                             Ok(videos) => {
                                 let subs_count: usize =

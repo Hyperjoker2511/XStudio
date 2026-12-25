@@ -280,7 +280,35 @@ pub async fn execute_pipeline(
                             content_type: None,
                         })
                         .await?;
-                    let resolved = rt.hosts.try_builtin_direct(&target_url, Some(&resp.body))?;
+                    let resolved = match rt.hosts.try_builtin_direct(&target_url, Some(&resp.body)) {
+                        Ok(streams) => streams,
+                        Err(orig_err) => {
+                            if let Some(iframe_url) =
+                                rt.hosts.extract_iframe_embed(&target_url, &resp.body)
+                            {
+                                let mut iframe_headers = rt.default_headers.clone();
+                                iframe_headers.insert("Referer".into(), target_url.clone());
+                                if let Ok(iframe_resp) = rt
+                                    .transport
+                                    .execute(TransportRequest {
+                                        method: HttpMethod::Get,
+                                        url: iframe_url.clone(),
+                                        headers: iframe_headers,
+                                        body: None,
+                                        content_type: None,
+                                    })
+                                    .await
+                                {
+                                    rt.hosts
+                                        .try_builtin_direct(&iframe_url, Some(&iframe_resp.body))?
+                                } else {
+                                    return Err(orig_err);
+                                }
+                            } else {
+                                return Err(orig_err);
+                            }
+                        }
+                    };
                     let json_items: Vec<JsonValue> = resolved
                         .into_iter()
                         .map(|v| serde_json::json!({ "url": v.url, "quality": v.quality }))

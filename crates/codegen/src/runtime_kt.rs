@@ -356,7 +356,47 @@ internal class BlueprintRuntime(
                 found.put(JSONObject().put("url", s).put("quality", if (s.contains(".m3u8")) "HLS" else "MP4"))
             }}
         }}
+        if (found.length() == 0) {{
+            val tagM = Pattern.compile("<(?:video|source)[^>]+src=[\"'](https?://[^\"'\\s<>]+)[\"']", Pattern.CASE_INSENSITIVE).matcher(body)
+            while (tagM.find()) {{
+                val s = tagM.group(1) ?: continue
+                if (seen.add(s)) found.put(JSONObject().put("url", s).put("quality", "Direct Video"))
+            }}
+        }}
+        if (found.length() == 0) {{
+            val iframeUrl = extractIframeEmbed(url, unescaped)
+            if (iframeUrl != null) {{
+                val ib = Request.Builder().url(iframeUrl)
+                for ((k, v) in defaultHeaders) ib.header(k, v)
+                ib.header("Referer", url)
+                val iRaw = client.newCall(ib.build()).execute().use {{ it.body?.string().orEmpty() }}
+                val iUnescaped = iRaw.replace("\\u002F", "/").replace("\\/", "/")
+                val iBody = iUnescaped + "\n" + unpackPackerJs(iUnescaped)
+                val im = Pattern.compile("https?://[^\\s\"'<>\\\\]+\\.(?:m3u8|mp4|mpd|webm)(?:\\?[^\\s\"'<>\\\\]*)?").matcher(iBody)
+                while (im.find()) {{
+                    val s = im.group()
+                    if (seen.add(s)) {{
+                        found.put(JSONObject().put("url", s).put("quality", if (s.contains(".m3u8")) "HLS" else "MP4"))
+                    }}
+                }}
+            }}
+        }}
         ctx[saveAs] = found
+    }}
+
+    private fun extractIframeEmbed(parentUrl: String, html: String): String? {{
+        val m = Pattern.compile("<iframe[^>]+(?:data-src|src)=[\"']((?:https?:)?//[^\"'\\s<>]+|/[^\"'\\s<>]+)[\"']", Pattern.CASE_INSENSITIVE).matcher(html)
+        while (m.find()) {{
+            val raw = (m.group(1) ?: continue).trim()
+            val low = raw.lowercase()
+            if (low.contains("googletagmanager") || low.contains("doubleclick") || low.contains("facebook.com") || low.contains("disqus") || low.contains("challenges.cloudflare")) continue
+            return try {{
+                URL(URL(parentUrl), raw).toString()
+            }} catch (_: Exception) {{
+                if (raw.startsWith("//")) "https:$raw" else raw
+            }}
+        }}
+        return null
     }}
 
     private fun unpackPackerJs(src: String): String {{
@@ -557,9 +597,16 @@ internal class BlueprintRuntime(
         if (spec.isEmpty() || spec.equals("text", ignoreCase = true)) return el.text()
         if (spec.equals("html", ignoreCase = true) || spec.equals("inner_html", ignoreCase = true)) return el.html()
         if (spec.equals("outer_html", ignoreCase = true)) return el.outerHtml()
-        for (a in spec.split("|")) {{
-            val v = el.attr(a.trim())
-            if (v.isNotBlank()) return v
+        for (rawA in spec.split("|")) {{
+            val a = rawA.trim()
+            val v = el.attr(a)
+            if (v.isNotBlank()) {{
+                if (a.endsWith("srcset")) {{
+                    val first = v.trim().split(",")[0].trim().split(Regex("\\s+")).firstOrNull().orEmpty()
+                    if (first.isNotEmpty()) return first
+                }}
+                return v
+            }}
         }}
         return ""
     }}
@@ -677,6 +724,7 @@ internal class BlueprintRuntime(
     fun resolveUrl(raw: String): String {{
         val s = raw.trim()
         if (s.isEmpty()) return ""
+        if (s.startsWith("//")) return "https:$s"
         if (s.startsWith("http://") || s.startsWith("https://")) return s
         return try {{
             URL(URL("$baseUrl/"), s).toString()

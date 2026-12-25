@@ -333,11 +333,11 @@ pub fn example_anime_blueprint() -> Blueprint {
                 videos_var: "videos".into(),
                 video_fields: VideoFields {
                     url: FieldSpec {
-                        json_path: Some("$.file".into()),
+                        json_path: Some("$.url|$.file".into()),
                         ..Default::default()
                     },
                     quality: Some(FieldSpec {
-                        json_path: Some("$.label".into()),
+                        json_path: Some("$.quality|$.label".into()),
                         ..Default::default()
                     }),
                     headers: None,

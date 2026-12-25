@@ -327,7 +327,11 @@ export function EasyWizard({
                       onClick={() => onApplyDetection(detectionReport)}
                       className="w-full rounded-md bg-white py-1.5 text-[11px] font-semibold text-[#09090B] hover:bg-[#E4E4E7]"
                     >
-                      Apply Layout ({detectionReport.matchedCardsCount} cards) & Continue
+                      {detectionReport.matchedCardsCount > 0
+                        ? `Apply Layout (${detectionReport.matchedCardsCount} cards) & Continue`
+                        : detectionReport.scriptItemsPath
+                        ? 'Apply Embedded JSON Catalog & Continue'
+                        : 'Set Base URL & Continue to Step 2'}
                     </button>
                   )}
                 </div>

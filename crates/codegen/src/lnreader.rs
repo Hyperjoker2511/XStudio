@@ -194,6 +194,7 @@ class {class_name} {{
   resolveUrl(path) {{
     if (!path) return this.site;
     if (/^https?:\/\//i.test(path)) return path;
+    if (String(path).startsWith("//")) return `https:${{path}}`;
     const cleanBase = this.site.replace(/\/+$/, "");
     const cleanPath = String(path).replace(/^\/+/, "");
     return `${{cleanBase}}/${{cleanPath}}`;
@@ -212,6 +213,7 @@ class {class_name} {{
     const s = String(raw || "").trim();
     if (!s) return "";
     if (/^https?:\/\//i.test(s)) return s;
+    if (s.startsWith("//")) return `https:${{s}}`;
     try {{
       return new URL(s, this.site).toString();
     }} catch {{
@@ -393,11 +395,22 @@ class {class_name} {{
     return this._extractFromJson(src, spec, ctx);
   }}
 
+  _isSelfSelector(sel) {{
+    const s = String(sel || "").trim().toLowerCase();
+    return !s || s === ":self" || s === "self" || s === ":scope";
+  }}
+
   _extractListFromSource(src, spec, ctx) {{
     if (!spec) return [];
     if (typeof src === "string") {{
       const $ = loadCheerio(src);
       const out = [];
+      if (this._isSelfSelector(spec.selector)) {{
+        const rootEl = $("body").children().first();
+        const v = this._applyTransforms(this._readEl($, rootEl, spec.attr), spec.transforms, ctx);
+        if (v) out.push(v);
+        return out;
+      }}
       $(spec.selector || "*").each((_, el) => {{
         const v = this._applyTransforms(this._readEl($, $(el), spec.attr), spec.transforms, ctx);
         if (v) out.push(v);
@@ -413,7 +426,7 @@ class {class_name} {{
       return this._applyTransforms(this._renderTemplate(spec.constant, ctx), spec.transforms, ctx);
     }}
     const $ = loadCheerio(html);
-    if (spec.all) {{
+    if (spec.all && !this._isSelfSelector(spec.selector)) {{
       const vals = [];
       $(spec.selector || "*").each((_, el) => {{
         const v = this._applyTransforms(this._readEl($, $(el), spec.attr), spec.transforms, ctx);
@@ -421,7 +434,9 @@ class {class_name} {{
       }});
       return vals.join(spec.joinWith ?? ", ");
     }}
-    const el = spec.selector ? $(spec.selector).first() : $.root().children().first();
+    const el = this._isSelfSelector(spec.selector)
+      ? ($("body").children().first().length ? $("body").children().first() : $.root().children().first())
+      : $(spec.selector).first();
     if (!el.length) return "";
     return this._applyTransforms(this._readEl($, el, spec.attr), spec.transforms, ctx);
   }}
@@ -432,8 +447,14 @@ class {class_name} {{
     if (spec === "html" || spec === "inner_html") return el.html() || "";
     if (spec === "outer_html") return $.html(el) || "";
     for (const a of spec.split("|").map((s) => s.trim())) {{
-      const v = el.attr(a);
-      if (v && v.trim()) return v;
+      const raw = el.attr(a);
+      if (raw && raw.trim()) {{
+        if (a.endsWith("srcset")) {{
+          const first = raw.trim().split(",")[0].trim().split(/\s+/)[0];
+          if (first) return first;
+        }}
+        return raw;
+      }}
     }}
     return "";
   }}
