@@ -62,6 +62,17 @@ const KNOWN_CARD_SELECTORS: &[&str] = &[
     ".book-item",
     ".items .item",
     "article.bs",
+    "article[class*='card']",
+    "div[class*='card']",
+    "a[href*='/title/']",
+    "a[href*='/anime/']",
+    "a[href*='/watch/']",
+    "a[href*='/info/']",
+    "a[href*='/manga/']",
+    "a[href*='/comic/']",
+    "a[href*='/series/']",
+    "a[href*='/novel/']",
+    "a[href*='/book/']",
     ".grid > div",
     ".grid > a",
     ".post-item",
@@ -129,15 +140,31 @@ pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionRepo
         || lower_html.contains("cf-browser-verification")
         || lower_html.contains("challenges.cloudflare.com")
         || lower_html.contains("<title>just a moment")
-        || lower_html.contains("attention required! | cloudflare");
+        || lower_html.contains("attention required! | cloudflare")
+        || lower_html.contains("ddos-guard");
 
     let has_next_data = Selector::parse("script#__NEXT_DATA__")
         .ok()
         .map(|sel| doc.select(&sel).next().is_some())
         .unwrap_or(false);
+    let has_initial_data = Selector::parse("script#initial-data, script#__INITIAL_STATE__, script#boot")
+        .ok()
+        .map(|sel| doc.select(&sel).next().is_some())
+        .unwrap_or(false)
+        || html.contains("self.__next_f");
     let has_nuxt = lower_html.contains("__nuxt__") || lower_html.contains("__nuxt_data__");
     let is_madara = lower_html.contains("wp-manga")
         || Selector::parse(".page-item-detail")
+            .ok()
+            .map(|sel| doc.select(&sel).next().is_some())
+            .unwrap_or(false);
+    let anchor_count = Selector::parse("a[href]")
+        .ok()
+        .map(|s| doc.select(&s).take(8).count())
+        .unwrap_or(0);
+    let is_spa_shell = !challenge_detected
+        && anchor_count < 5
+        && Selector::parse("#root, #app, #__next")
             .ok()
             .map(|sel| doc.select(&sel).next().is_some())
             .unwrap_or(false);
@@ -153,6 +180,10 @@ pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionRepo
     }
     if has_next_data {
         hints.push("Detected Next.js SSR JSON (<script id=\"__NEXT_DATA__\">). ScriptJson steps can read structured data directly.".into());
+    } else if has_initial_data {
+        hints.push("Detected inline SSR JSON hydration (<script id=\"initial-data\"> / Next RSC). Open in Browser to pick rendered Tailwind cards or use Network tab JSON import.".into());
+    } else if is_spa_shell {
+        hints.push("Detected client-rendered SPA (<div id=\"root\">). Click Open to load it in the right browser, then click Auto-Detect or use the Network tab to import its JSON API.".into());
     } else if has_nuxt {
         hints.push("Detected Nuxt SSR hydration state on this page.".into());
     }
@@ -166,7 +197,7 @@ pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionRepo
         hints.push(format!(
             "Found {matched_cards_count} repeating item card(s) matching `{sel}`."
         ));
-    } else if !challenge_detected {
+    } else if !challenge_detected && !is_spa_shell {
         hints.push(
             "No standard card grid matched automatically. Open the site in WebView2, click Pick, and tap any anime/manga/novel card."
                 .into(),
@@ -238,10 +269,14 @@ pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionRepo
         "Guarded / Challenge".into()
     } else if has_next_data {
         "Next.js SSR".into()
+    } else if has_initial_data {
+        "SSR JSON Hydration".into()
     } else if is_madara {
         "WordPress / Madara".into()
     } else if has_nuxt {
         "Nuxt SSR".into()
+    } else if is_spa_shell {
+        "React / Vite SPA".into()
     } else if matched_cards_count > 0 {
         "HTML Card Grid".into()
     } else {
@@ -350,19 +385,38 @@ fn detect_card_selector<'a>(doc: &'a Html) -> (Option<String>, usize, Option<Ele
 
     // Fallback structural detector: find a repeated class container with >= 4 card-like items
     let mut class_counts: HashMap<String, Vec<ElementRef<'a>>> = HashMap::new();
-    if let Ok(div_sel) = Selector::parse("article, li, div") {
+    if let Ok(div_sel) = Selector::parse("article, li, div, a") {
         for el in doc.select(&div_sel) {
             if !has_anchor_and_visual_or_heading(el) {
                 continue;
             }
             for cls in el.value().classes() {
                 if cls.len() >= 3
+                    && cls.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
                     && !cls.starts_with("col")
                     && !cls.starts_with("flex")
                     && !cls.starts_with("grid")
                     && !cls.starts_with("w-")
+                    && !cls.starts_with("h-")
                     && !cls.starts_with("p-")
+                    && !cls.starts_with("px-")
+                    && !cls.starts_with("py-")
                     && !cls.starts_with("m-")
+                    && !cls.starts_with("mx-")
+                    && !cls.starts_with("my-")
+                    && !cls.starts_with("gap-")
+                    && !cls.starts_with("text-")
+                    && !cls.starts_with("bg-")
+                    && !cls.starts_with("rounded")
+                    && !cls.starts_with("border")
+                    && !cls.starts_with("shadow")
+                    && !cls.starts_with("overflow")
+                    && !cls.starts_with("relative")
+                    && !cls.starts_with("absolute")
+                    && !cls.starts_with("transition")
+                    && !cls.starts_with("duration-")
+                    && !cls.starts_with("group")
+                    && !cls.starts_with("block")
                 {
                     let key = format!("{}.{}", el.value().name(), cls);
                     class_counts.entry(key).or_default().push(el);
@@ -395,11 +449,11 @@ fn has_anchor_and_visual_or_heading(el: ElementRef<'_>) -> bool {
     if !has_a {
         return false;
     }
-    let has_img = Selector::parse("img")
+    let has_img = Selector::parse("img, picture img, [style*='background-image']")
         .ok()
         .map(|s| el.select(&s).next().is_some())
         .unwrap_or(false);
-    let has_heading = Selector::parse("h1, h2, h3, h4, .title, .name")
+    let has_heading = Selector::parse("h1, h2, h3, h4, .title, .name, [class*='title']")
         .ok()
         .map(|s| el.select(&s).next().is_some())
         .unwrap_or(false);
@@ -407,19 +461,30 @@ fn has_anchor_and_visual_or_heading(el: ElementRef<'_>) -> bool {
 }
 
 fn infer_card_children(card: ElementRef<'_>) -> (Option<String>, Option<String>, Option<String>) {
-    let title_sel = ["h3", "h2", "h4", ".title", ".name", ".film-name a", "a[title]"]
-        .iter()
-        .find(|s| {
-            Selector::parse(s)
-                .ok()
-                .and_then(|sel| card.select(&sel).next())
-                .map(|el| !el.text().collect::<String>().trim().is_empty())
-                .unwrap_or(false)
-        })
-        .map(|s| (*s).to_string())
-        .or_else(|| Some("a".into()));
+    let is_anchor = card.value().name() == "a";
+    let title_sel = [
+        "h3",
+        "h2",
+        "h4",
+        ".title",
+        ".name",
+        ".film-name a",
+        "[class*='title']",
+        "p",
+        "a[title]",
+    ]
+    .iter()
+    .find(|s| {
+        Selector::parse(s)
+            .ok()
+            .and_then(|sel| card.select(&sel).next())
+            .map(|el| !el.text().collect::<String>().trim().is_empty())
+            .unwrap_or(false)
+    })
+    .map(|s| (*s).to_string())
+    .or_else(|| Some(if is_anchor { ":self" } else { "a" }.into()));
 
-    let url_sel = if card.value().name() == "a" {
+    let url_sel = if is_anchor {
         Some(":self".into())
     } else {
         Some("a".into())
@@ -457,6 +522,23 @@ fn detect_search_template(doc: &Html, page_url: &str) -> Option<String> {
                         .replace("%7B%7Bquery%7D%7D", "{{query}}");
                     return Some(rendered);
                 }
+            }
+        }
+    }
+
+    // Fallback for SPAs that render <input type="search"> or placeholder="Search..." without a <form>
+    for input in doc.select(&input_sel) {
+        let typ = input.value().attr("type").unwrap_or("text");
+        let placeholder = input.value().attr("placeholder").unwrap_or("").to_lowercase();
+        let name = input.value().attr("name").unwrap_or("");
+        if typ == "search" || placeholder.contains("search") {
+            let param = if name.is_empty() { "q" } else { name };
+            if let Ok(mut target) = base.join("/search") {
+                target.set_query(Some(&format!("{param}={{{{query}}}}")));
+                let rendered = target
+                    .to_string()
+                    .replace("%7B%7Bquery%7D%7D", "{{query}}");
+                return Some(rendered);
             }
         }
     }

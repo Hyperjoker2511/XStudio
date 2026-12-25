@@ -345,8 +345,10 @@ internal class BlueprintRuntime(
 
         val reqBuilder = Request.Builder().url(url)
         for ((k, v) in defaultHeaders) reqBuilder.header(k, v)
-        val body = client.newCall(reqBuilder.build()).execute().use {{ it.body?.string().orEmpty() }}
-        val matcher = Pattern.compile("https?://[^\\s\"'<>\\\\]+\\.(?:m3u8|mp4)(?:\\?[^\\s\"'<>\\\\]*)?").matcher(body)
+        val rawBody = client.newCall(reqBuilder.build()).execute().use {{ it.body?.string().orEmpty() }}
+        val unescaped = rawBody.replace("\\u002F", "/").replace("\\/", "/")
+        val body = unescaped + "\n" + unpackPackerJs(unescaped)
+        val matcher = Pattern.compile("https?://[^\\s\"'<>\\\\]+\\.(?:m3u8|mp4|mpd|webm)(?:\\?[^\\s\"'<>\\\\]*)?").matcher(body)
         val seen = HashSet<String>()
         while (matcher.find()) {{
             val s = matcher.group()
@@ -355,6 +357,45 @@ internal class BlueprintRuntime(
             }}
         }}
         ctx[saveAs] = found
+    }}
+
+    private fun unpackPackerJs(src: String): String {{
+        val p = Pattern.compile("return\\s+p\\}}\\('((?:\\\\'|[^'])*)',\\s*(\\d+)\\s*,\\s*\\d+\\s*,\\s*'([^']*)'\\.split\\('\\|'\\)", Pattern.DOTALL)
+        val m = p.matcher(src)
+        val sb = StringBuilder()
+        val wordRe = Pattern.compile("\\b([0-9A-Za-z]+)\\b")
+        while (m.find()) {{
+            val payload = m.group(1)?.replace("\\'", "'") ?: continue
+            val radix = m.group(2)?.toIntOrNull() ?: continue
+            val dict = m.group(3)?.split("|") ?: continue
+            if (radix !in 2..62 || dict.isEmpty()) continue
+            val wm = wordRe.matcher(payload)
+            val out = StringBuffer()
+            while (wm.find()) {{
+                val tok = wm.group(1) ?: ""
+                val idx = decodeBaseN(tok, radix)
+                val rep = if (idx != null && idx in dict.indices && dict[idx].isNotEmpty()) dict[idx] else tok
+                wm.appendReplacement(out, java.util.regex.Matcher.quoteReplacement(rep))
+            }}
+            wm.appendTail(out)
+            sb.append(out).append('\n')
+        }}
+        return sb.toString()
+    }}
+
+    private fun decodeBaseN(s: String, radix: Int): Int? {{
+        var acc = 0
+        for (ch in s) {{
+            val d = when (ch) {{
+                in '0'..'9' -> ch - '0'
+                in 'a'..'z' -> ch - 'a' + 10
+                in 'A'..'Z' -> ch - 'A' + 36
+                else -> return null
+            }}
+            if (d >= radix) return null
+            acc = acc * radix + d
+        }}
+        return acc
     }}
 
     fun toItems(value: Any?): List<Any?> {{
@@ -493,8 +534,9 @@ internal class BlueprintRuntime(
         val attr = spec.optString("attr", "text").ifEmpty {{ null }}
         val all = spec.optBoolean("all", false)
 
-        if (sel.isEmpty()) {{
-            return applyTransforms(readAttr(root, attr), transforms, ctx)
+        if (sel.isEmpty() || sel.equals(":self", ignoreCase = true) || sel.equals("self", ignoreCase = true) || sel.equals(":scope", ignoreCase = true)) {{
+            val selfEl = if (root.tagName() == "body") root.children().firstOrNull() ?: root else root
+            return applyTransforms(readAttr(selfEl, attr), transforms, ctx)
         }}
 
         val matches = root.select(sel)

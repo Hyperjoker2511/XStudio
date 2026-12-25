@@ -201,7 +201,7 @@ pub fn extract_field_from_html_doc(
     }
 
     let doc = Html::parse_document(html);
-    extract_field_from_element_root(doc.root_element(), spec, base_url, ctx)
+    extract_field_from_element_root(doc.root_element(), doc.root_element(), spec, base_url, ctx)
 }
 
 pub fn extract_field_from_html_fragment(
@@ -216,20 +216,33 @@ pub fn extract_field_from_html_fragment(
     }
 
     let frag = Html::parse_fragment(fragment_html);
-    // Prefer the first child element inside the fragment if present so top-level selectors
-    // like `a` or `img` work even when the item itself IS `<a>...</a>` or `<img>`.
     let root = frag.root_element();
-    extract_field_from_element_root(root, spec, base_url, ctx)
+    let self_el = root.children().find_map(ElementRef::wrap).unwrap_or(root);
+    extract_field_from_element_root(root, self_el, spec, base_url, ctx)
+}
+
+fn is_self_selector(sel: &str) -> bool {
+    let s = sel.trim();
+    s.is_empty()
+        || s.eq_ignore_ascii_case(":self")
+        || s.eq_ignore_ascii_case("self")
+        || s.eq_ignore_ascii_case(":scope")
 }
 
 fn extract_field_from_element_root(
     root: ElementRef<'_>,
+    self_el: ElementRef<'_>,
     spec: &FieldSpec,
     base_url: &str,
     ctx: &EvalContext,
 ) -> Result<ExtractedValue, EngineError> {
-    let Some(sel_str) = spec.selector.as_deref().filter(|s| !s.trim().is_empty()) else {
-        let raw = read_element_attr(root, spec.attr.as_deref());
+    let Some(sel_str) = spec
+        .selector
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !is_self_selector(s))
+    else {
+        let raw = read_element_attr(self_el, spec.attr.as_deref());
         let transformed = apply_transforms(&raw, &spec.transforms, base_url, ctx)?;
         return Ok(ExtractedValue::Single(transformed));
     };
@@ -237,8 +250,6 @@ fn extract_field_from_element_root(
     let sel = parse_selector(sel_str)?;
     let mut matches: Vec<ElementRef<'_>> = root.select(&sel).collect();
 
-    // If root itself is a wrapper around the item (e.g. fragment containing `<button class="server-btn">`),
-    // scraper's `root.select` finds descendants. That covers both nested and direct child cases.
     if spec.all {
         let mut results = Vec::new();
         for el in matches {

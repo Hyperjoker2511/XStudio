@@ -468,4 +468,61 @@ mod tests {
             Some("https://anime.example/anime/first-show")
         );
     }
+
+    #[tokio::test]
+    async fn self_selector_and_packed_js_and_modern_sites_work() {
+        // 1. Test :self extraction on Tailwind-style <a href="/title/..."> cards
+        let tw_html = r#"
+            <html><body>
+              <div class="grid gap-4">
+                <a href="/title/one" class="rounded-lg overflow-hidden block"><img src="/1.jpg" /><p class="font-semibold">Title One</p></a>
+                <a href="/title/two" class="rounded-lg overflow-hidden block"><img src="/2.jpg" /><p class="font-semibold">Title Two</p></a>
+                <a href="/title/three" class="rounded-lg overflow-hidden block"><img src="/3.jpg" /><p class="font-semibold">Title Three</p></a>
+              </div>
+            </body></html>
+        "#;
+        let rep = detect_from_html("https://comix.example/", tw_html, 200);
+        assert_eq!(rep.popular_selector.as_deref(), Some("a[href*='/title/']"));
+        assert_eq!(rep.url_selector.as_deref(), Some(":self"));
+
+        let mut bp = example_manga_blueprint();
+        bp.meta.base_url = "https://comix.example".into();
+        let pop = bp.feeds.popular.as_mut().unwrap();
+        if let Some(PipelineStep::ExtractHtml { item_selector, .. }) = pop.pipeline.get_mut(1) {
+            *item_selector = rep.popular_selector.clone();
+        }
+        pop.fields.title.selector = rep.title_selector.clone();
+        pop.fields.url.selector = rep.url_selector.clone();
+
+        let mock = Arc::new(MockTransport::new());
+        mock.register(HttpMethod::Get, "https://comix.example/popular?page=1", tw_html)
+            .await;
+        let runner = BlueprintRunner::with_transport(bp, mock, None);
+        let feed = runner.fetch_popular(1).await.unwrap();
+        assert_eq!(feed.items.len(), 3);
+        assert_eq!(feed.items[0].title, "Title One");
+        assert_eq!(feed.items[0].url, "https://comix.example/title/one");
+
+        // 2. Test Dean Edwards p,a,c,k,e,d JS unpacker (Kwik/AnimePahe style)
+        let packed = r#"<script>eval(function(p,a,c,k,e,d){e=function(c){return c.toString(36)};if(!''.replace(/^/,String)){while(c--){d[c.toString(a)]=k[c]||c.toString(a)}k=[function(e){return d[e]}];e=function(){return'\\w+'};c=1};while(c--){if(k[c]){p=p.replace(new RegExp('\\b'+e(c)+'\\b','g'),k[c])}}return p}('5 0="4://3.2/1/6.7";',8,8,'src|vault|example|cdn|https|const|master|m3u8'.split('|'),0,{}))</script>"#;
+        let hosts = hosts::HostPresetRegistry::default();
+        let streams = hosts.try_builtin_direct("https://kwik.example/e/1", Some(packed)).unwrap();
+        assert_eq!(streams[0].url, "https://cdn.example/vault/master.m3u8");
+        assert_eq!(streams[0].quality, "HLS");
+
+        // 3. Test Comix initial-data hydration & Gotaku SPA shell detection
+        let hydration = detect_from_html(
+            "https://comix.example/",
+            r#"<html><head><title>Comix</title><script type="application/json" id="initial-data">{"queries":{}}</script></head><body></body></html>"#,
+            200,
+        );
+        assert_eq!(hydration.architecture, "SSR JSON Hydration");
+
+        let spa = detect_from_html(
+            "https://gotaku.example/",
+            r#"<html><head><title>Gotaku</title></head><body><div id="root"></div><script type="module" src="/main.js"></script></body></html>"#,
+            200,
+        );
+        assert_eq!(spa.architecture, "React / Vite SPA");
+    }
 }

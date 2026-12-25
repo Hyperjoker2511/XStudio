@@ -451,7 +451,14 @@ export function App() {
       rep.suggestedMediaType !== blueprint.meta.mediaType
         ? createStarterBlueprint(rep.suggestedMediaType)
         : structuredClone(blueprint);
-    bp.meta.baseUrl = blueprint.meta.baseUrl;
+    const scannedUrl = normalizeSiteUrl(blueprint.meta.baseUrl || browserUrl);
+    let siteOrigin = scannedUrl;
+    try {
+      if (scannedUrl) siteOrigin = new URL(scannedUrl).origin;
+    } catch {
+      // keep raw
+    }
+    bp.meta.baseUrl = siteOrigin || blueprint.meta.baseUrl;
     bp.http = structuredClone(blueprint.http);
     const cleanSlug =
       rep.siteTitle
@@ -467,29 +474,36 @@ export function App() {
         ? `eu.kanade.tachiyomi.extension.${bp.meta.lang}.${cleanSlug}`
         : `org.aniyomistudio.novel.${bp.meta.lang}.${cleanSlug}`;
 
-    if (bp.feeds.popular && rep.popularSelector) {
-      const ext = bp.feeds.popular.pipeline.find((p) => p.type === 'extract_html');
-      if (ext && ext.type === 'extract_html') {
-        ext.itemSelector = rep.popularSelector;
+    if (bp.feeds.popular) {
+      const req = bp.feeds.popular.pipeline.find((p) => p.type === 'http_request');
+      if (req && req.type === 'http_request' && scannedUrl) {
+        req.method = 'GET';
+        req.url = scannedUrl;
       }
-      bp.feeds.popular.fields.title = {
-        selector: rep.titleSelector || 'a',
-        transforms: [{ op: 'trim' }],
-      };
-      bp.feeds.popular.fields.url = {
-        selector: rep.urlSelector || 'a',
-        attr: 'href',
-        transforms: [{ op: 'prepend_base' }],
-      };
-      if (rep.coverSelector) {
-        bp.feeds.popular.fields.cover = {
-          selector: rep.coverSelector,
-          attr: 'data-src|src',
+      if (rep.popularSelector) {
+        const ext = bp.feeds.popular.pipeline.find((p) => p.type === 'extract_html');
+        if (ext && ext.type === 'extract_html') {
+          ext.itemSelector = rep.popularSelector;
+        }
+        bp.feeds.popular.fields.title = {
+          selector: rep.titleSelector || 'a',
+          transforms: [{ op: 'trim' }],
+        };
+        bp.feeds.popular.fields.url = {
+          selector: rep.urlSelector || 'a',
+          attr: 'href',
           transforms: [{ op: 'prepend_base' }],
         };
-      }
-      if (rep.nextPageSelector) {
-        bp.feeds.popular.hasNextSelector = rep.nextPageSelector;
+        if (rep.coverSelector) {
+          bp.feeds.popular.fields.cover = {
+            selector: rep.coverSelector,
+            attr: 'data-src|src',
+            transforms: [{ op: 'prepend_base' }],
+          };
+        }
+        if (rep.nextPageSelector) {
+          bp.feeds.popular.hasNextSelector = rep.nextPageSelector;
+        }
       }
     }
     if (bp.feeds.search && rep.searchUrlTemplate) {
@@ -789,23 +803,139 @@ export function App() {
 
   const handleImportRequest = (req: CapturedRequest) => {
     const bp = structuredClone(blueprint);
-    const step = {
+    const reqStep = {
       type: 'http_request' as const,
       method: (req.method === 'POST' ? 'POST' : 'GET') as 'GET' | 'POST',
       url: req.url,
       headers: req.headers,
       saveAs: 'api_resp',
     };
+
+    const findJsonArrayPath = (
+      node: unknown,
+      prefix = '$',
+      depth = 0,
+    ): { path: string; sample: Record<string, unknown> } | null => {
+      if (depth > 3 || !node || typeof node !== 'object') return null;
+      if (Array.isArray(node)) {
+        const obj = node.find((x) => x && typeof x === 'object' && !Array.isArray(x)) as
+          | Record<string, unknown>
+          | undefined;
+        return obj ? { path: prefix, sample: obj } : null;
+      }
+      const entries = Object.entries(node as Record<string, unknown>);
+      const priority = ['data', 'results', 'items', 'episodes', 'chapters', 'sources', 'list', 'records'];
+      entries.sort((a, b) => {
+        const ia = priority.indexOf(a[0].toLowerCase());
+        const ib = priority.indexOf(b[0].toLowerCase());
+        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      });
+      for (const [k, v] of entries) {
+        const nextPath = /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(k) ? `${prefix}.${k}` : `${prefix}["${k}"]`;
+        const hit = findJsonArrayPath(v, nextPath, depth + 1);
+        if (hit) return hit;
+      }
+      return null;
+    };
+
+    let parsedJson: unknown = null;
+    if (req.responsePreview && /^[\s]*[{[]/.test(req.responsePreview)) {
+      try {
+        parsedJson = JSON.parse(req.responsePreview);
+      } catch {
+        // truncated preview may not close; try finding keys via regex fallback below
+      }
+    }
+
+    if (req.kind === 'media' && bp.content.anime) {
+      bp.content.anime.videoPipeline = [
+        {
+          type: 'http_request',
+          method: 'GET',
+          url: req.url,
+          headers: req.headers,
+          saveAs: 'stream_url',
+        },
+        {
+          type: 'host_resolve',
+          urlVar: 'stream_url',
+          saveAs: 'videos',
+        },
+      ];
+      setBlueprint(bp);
+      setBuildLogs((prev) => [...prev, `[Network Import] Wired media stream into Step 5 Video Pipeline.`]);
+      return;
+    }
+
+    const arrayMatch = parsedJson ? findJsonArrayPath(parsedJson) : null;
+    const pickKey = (sample: Record<string, unknown>, candidates: string[]) =>
+      candidates.find((c) => Object.keys(sample).some((k) => k.toLowerCase() === c.toLowerCase()));
+
     if (wizardStep <= 2 && bp.feeds.popular) {
-      bp.feeds.popular.pipeline = [step, ...bp.feeds.popular.pipeline.slice(1)];
+      if (arrayMatch) {
+        const keys = Object.keys(arrayMatch.sample);
+        const titleKey = pickKey(arrayMatch.sample, ['title', 'name', 'romaji', 'english']) || keys[0] || 'title';
+        const urlKey = pickKey(arrayMatch.sample, ['url', 'slug', 'id', 'hid', 'href']) || 'id';
+        const coverKey = pickKey(arrayMatch.sample, ['cover', 'poster', 'image', 'thumbnail', 'banner']);
+        bp.feeds.popular.pipeline = [
+          reqStep,
+          {
+            type: 'extract_json',
+            sourceVar: 'api_resp',
+            itemsPath: `${arrayMatch.path}[*]`,
+            saveAs: 'items',
+          },
+        ];
+        bp.feeds.popular.fields.title = { jsonPath: `$.${titleKey}`, transforms: [{ op: 'trim' }] };
+        bp.feeds.popular.fields.url = { jsonPath: `$.${urlKey}`, transforms: [{ op: 'prepend_base' }] };
+        if (coverKey) {
+          bp.feeds.popular.fields.cover = { jsonPath: `$.${coverKey}`, transforms: [{ op: 'prepend_base' }] };
+        }
+      } else {
+        bp.feeds.popular.pipeline = [reqStep, ...bp.feeds.popular.pipeline.slice(1)];
+      }
     } else if (wizardStep === 3) {
-      bp.details.pipeline = [step];
+      bp.details.pipeline = [reqStep];
     } else if (wizardStep === 4) {
-      bp.entries.pipeline = [step, ...bp.entries.pipeline.slice(1)];
+      if (arrayMatch) {
+        const nameKey = pickKey(arrayMatch.sample, ['title', 'name', 'episode', 'chapter']) || 'title';
+        const urlKey = pickKey(arrayMatch.sample, ['url', 'session', 'slug', 'id', 'hid']) || 'id';
+        bp.entries.pipeline = [
+          reqStep,
+          {
+            type: 'extract_json',
+            sourceVar: 'api_resp',
+            itemsPath: `${arrayMatch.path}[*]`,
+            saveAs: 'items',
+          },
+        ];
+        bp.entries.fields.name = { jsonPath: `$.${nameKey}`, transforms: [{ op: 'trim' }] };
+        bp.entries.fields.url = { jsonPath: `$.${urlKey}`, transforms: [{ op: 'prepend_base' }] };
+      } else {
+        bp.entries.pipeline = [reqStep, ...bp.entries.pipeline.slice(1)];
+      }
     } else if (wizardStep === 5 && bp.content.anime) {
-      bp.content.anime.videoPipeline = [step, ...bp.content.anime.videoPipeline];
+      bp.content.anime.videoPipeline = [
+        reqStep,
+        ...(arrayMatch
+          ? [
+              {
+                type: 'extract_json' as const,
+                sourceVar: 'api_resp',
+                itemsPath: `${arrayMatch.path}[*]`,
+                saveAs: 'videos',
+              },
+            ]
+          : bp.content.anime.videoPipeline),
+      ];
     }
     setBlueprint(bp);
+    setBuildLogs((prev) => [
+      ...prev,
+      arrayMatch
+        ? `[Network Import] Auto-mapped JSON array "${arrayMatch.path}" from ${req.url}`
+        : `[Network Import] Attached ${req.method} ${req.url} to Step ${wizardStep}`,
+    ]);
   };
 
   const handleExportBlueprint = () => {

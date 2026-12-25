@@ -64,7 +64,7 @@ pub const TARGET_WEBVIEW_INIT_JS: &str = r####"
   // ---- CSS Selector Generator ----
   function isSafeClass(cls) {
     if (!cls || cls.length > 40) return false;
-    if (/^(hover|focus|active|selected|open|show|hidden|block|flex|grid|p-|m-|px-|py-|text-|bg-|w-|h-)/.test(cls)) return false;
+    if (/^(hover|focus|active|selected|open|show|hidden|block|inline|flex|grid|col|row|gap-|space-|p-|px-|py-|pt-|pb-|pl-|pr-|m-|mx-|my-|mt-|mb-|ml-|mr-|w-|h-|min-|max-|text-|bg-|border|rounded|shadow|overflow|relative|absolute|fixed|sticky|inset|top-|left-|right-|bottom-|z-|transition|duration|ease|transform|scale|opacity|cursor|group|peer|aspect-|object-|truncate|line-clamp|font-|leading-|tracking-|sm:|md:|lg:|xl:|2xl:|dark:)/.test(cls)) return false;
     return /^[a-zA-Z_-][a-zA-Z0-9_-]*$/.test(cls);
   }
 
@@ -99,6 +99,17 @@ pub const TARGET_WEBVIEW_INIT_JS: &str = r####"
   function buildListSelector(el) {
     let cur = el;
     for (let depth = 0; cur && cur.parentElement && depth < 5; depth++) {
+      if (cur.tagName === "A") {
+        const href = cur.getAttribute("href") || "";
+        const prefixMatch = href.match(/^\/(anime|manga|comic|novel|title|series|book|watch|read|chapter|episode|info)\//i);
+        if (prefixMatch) {
+          const hrefSel = `a[href*="/${prefixMatch[1].toLowerCase()}/"]`;
+          try {
+            const count = document.querySelectorAll(hrefSel).length;
+            if (count >= 2 && count <= 200) return hrefSel;
+          } catch (_) {}
+        }
+      }
       const seg = simpleSelector(cur);
       if (seg && seg !== "div" && seg !== "span" && seg !== "a") {
         try {
@@ -108,11 +119,13 @@ pub const TARGET_WEBVIEW_INIT_JS: &str = r####"
       }
       if (cur.parentElement && cur.parentElement.children.length >= 2) {
         const pSeg = simpleSelector(cur.parentElement);
-        const combined = pSeg + " > " + cur.tagName.toLowerCase();
-        try {
-          const count = document.querySelectorAll(combined).length;
-          if (count >= 2 && count <= 200) return combined;
-        } catch (_) {}
+        if (pSeg && pSeg !== "div" && pSeg !== "span") {
+          const combined = pSeg + " > " + cur.tagName.toLowerCase();
+          try {
+            const count = document.querySelectorAll(combined).length;
+            if (count >= 2 && count <= 200) return combined;
+          } catch (_) {}
+        }
       }
       cur = cur.parentElement;
     }
@@ -260,7 +273,7 @@ pub const TARGET_WEBVIEW_INIT_JS: &str = r####"
         headers: headers || {},
         body: typeof body === "string" ? body.slice(0, 800) : undefined,
         status,
-        responsePreview: preview ? String(preview).slice(0, 300) : undefined,
+        responsePreview: preview ? String(preview).slice(0, 4096) : undefined,
       });
     } catch (_) {}
   }
@@ -317,12 +330,21 @@ pub const TARGET_WEBVIEW_INIT_JS: &str = r####"
       if (clone) {
         clone.querySelectorAll("style, svg path, noscript").forEach((n) => n.remove());
         clone.querySelectorAll("script").forEach((s) => {
-          if (s.id !== "__NEXT_DATA__" && s.id !== "__NUXT_DATA__") {
+          const isJson = (s.getAttribute("type") || "").toLowerCase().includes("json");
+          const keepId =
+            s.id === "__NEXT_DATA__" ||
+            s.id === "__NUXT_DATA__" ||
+            s.id === "initial-data" ||
+            s.id === "boot" ||
+            s.id === "__INITIAL_STATE__";
+          if (!isJson && !keepId) {
+            s.textContent = "";
+          } else if (s.textContent && s.textContent.length > 160000) {
             s.textContent = "";
           }
         });
       }
-      const html = (clone ? clone.outerHTML : document.body ? document.body.outerHTML : "").slice(0, 120000);
+      const html = (clone ? clone.outerHTML : document.body ? document.body.outerHTML : "").slice(0, 260000);
       sendToStudio("dom", { url: window.location.href, html });
     } catch (_) {
       sendToStudio("dom", { url: window.location.href, html: "" });
