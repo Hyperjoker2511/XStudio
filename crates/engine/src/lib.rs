@@ -8,7 +8,10 @@ pub mod runner;
 pub mod template;
 pub mod transport;
 
-pub use detect::{auto_detect_site, detect_from_html, friendly_stage_hint, SiteDetectionReport};
+pub use detect::{
+    auto_detect_site, detect_from_html, detect_from_response, friendly_stage_hint,
+    SiteDetectionReport, SiteDiagnosis,
+};
 pub use error::EngineError;
 pub use models::*;
 pub use runner::BlueprintRunner;
@@ -603,5 +606,85 @@ mod tests {
             .unwrap();
         assert_eq!(videos.len(), 1);
         assert_eq!(videos[0].url, "https://hls.example.net/stream/index.m3u8");
+    }
+
+    #[test]
+    fn diagnosis_webflow_redirect_and_cleaner_work() {
+        // 1. Origin 502 Bad Gateway -> SiteDown (not Cloudflare)
+        let down = detect_from_response(
+            "https://www.novelstime.com/",
+            "https://www.novelstime.com/",
+            502,
+            &BTreeMap::new(),
+            "<html><head><title>novelstime.com | 502: Bad gateway</title></head></html>",
+        );
+        assert_eq!(down.diagnosis, SiteDiagnosis::SiteDown);
+        assert!(!down.challenge_detected);
+        assert!(friendly_stage_hint("popular", "HTTP 502 Bad Gateway").contains("origin server"));
+
+        // 2. Cloudflare 403 with Cf-Mitigated header -> CloudflareOrGuard
+        let mut cf_headers = BTreeMap::new();
+        cf_headers.insert("Cf-Mitigated".into(), "challenge".into());
+        let cf = detect_from_response(
+            "https://novelcult.com/",
+            "https://novelcult.com/",
+            403,
+            &cf_headers,
+            "<html><head><title>Just a moment...</title></head></html>",
+        );
+        assert_eq!(cf.diagnosis, SiteDiagnosis::CloudflareOrGuard);
+        assert!(cf.challenge_detected);
+
+        // 3. Full 200 OK Webflow novel page with Turnstile script + domain redirect -> NOT blocked!
+        let padding = "<div>novel content</div>".repeat(700);
+        let webflow_html = format!(
+            r#"<html><head><title>MVLEMPYR Novel</title><script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script></head>
+            <body data-wf-page-id="12345">
+              <div class="w-dyn-item"><a href="/novel/a"><img src="/a.jpg"/><h3>Novel A</h3></a></div>
+              <div class="w-dyn-item"><a href="/novel/b"><img src="/b.jpg"/><h3>Novel B</h3></a></div>
+              <div class="w-dyn-item"><a href="/novel/c"><img src="/c.jpg"/><h3>Novel C</h3></a></div>
+              {padding}
+            </body></html>"#
+        );
+        let wf = detect_from_response(
+            "https://www.mvlempyr.com/",
+            "https://www.mvlempyr.io/",
+            200,
+            &BTreeMap::new(),
+            &webflow_html,
+        );
+        assert!(!wf.challenge_detected);
+        assert_eq!(wf.diagnosis, SiteDiagnosis::Ok);
+        assert_eq!(wf.template_family, "webflow");
+        assert_eq!(wf.redirected_host.as_deref(), Some("www.mvlempyr.io"));
+        assert_eq!(wf.matched_cards_count, 3);
+
+        // 4. Upgraded novel cleaner strips script/style/iframe/empty <p> and resolves data-lazy-src/srcset
+        let messy_novel = r#"
+            <div id="chapter-content">
+              <script>alert('ad')</script>
+              <style>.x{color:red}</style>
+              <p>   </p>
+              <p>Chapter opening paragraph.</p>
+              <img data-lazy-src="//cdn.novel.example/art.webp" alt="Art" />
+              <div class="ad-box"></div>
+              <p>Chapter ending paragraph.</p>
+            </div>
+        "#;
+        let cleaned = extract::clean_novel_chapter(
+            messy_novel,
+            "#chapter-content",
+            &[],
+            true,
+            aniyomi_blueprint::NovelOutputFormat::CleanHtml,
+            "https://novel.example/ch/1",
+        )
+        .unwrap();
+        assert!(!cleaned.html.contains("alert('ad')"));
+        assert!(!cleaned.html.contains("color:red"));
+        assert!(!cleaned.html.contains("ad-box"));
+        assert!(cleaned.html.contains("https://cdn.novel.example/art.webp"));
+        assert!(cleaned.text.contains("Chapter opening paragraph."));
+        assert!(cleaned.text.contains("Chapter ending paragraph."));
     }
 }

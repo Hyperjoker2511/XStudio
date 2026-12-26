@@ -6,6 +6,7 @@ members = [
     "crates/codegen",
     "crates/android-builder",
     "crates/cli",
+    "crates/android-ffi",
 ]
 
 [workspace.package]

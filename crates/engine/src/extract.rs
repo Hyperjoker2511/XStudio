@@ -425,7 +425,15 @@ pub fn clean_novel_chapter(
 
     // Re-parse inner HTML and build a cleaned HTML string by removing unwanted nodes.
     let mut cleaned_html = container.inner_html();
-    let mut all_remove = remove_selectors.to_vec();
+    let mut all_remove: Vec<String> = vec![
+        "script".into(),
+        "style".into(),
+        "noscript".into(),
+        "iframe".into(),
+        "ins".into(),
+        "svg".into(),
+    ];
+    all_remove.extend(remove_selectors.iter().cloned());
     if !keep_images {
         all_remove.push("img".into());
     }
@@ -441,14 +449,26 @@ pub fn clean_novel_chapter(
         }
     }
 
-    // Resolve relative <img src> inside cleaned HTML
+    // Resolve relative/lazy/srcset <img src> inside cleaned HTML
     if keep_images {
         let frag = Html::parse_fragment(&cleaned_html);
         let img_sel = parse_selector("img")?;
         let mut replacements = Vec::new();
         for img in frag.select(&img_sel) {
-            if let Some(src) = img.value().attr("data-src").or_else(|| img.value().attr("src")) {
-                let abs = resolve_url_against_base(base_url, src);
+            let src_opt = img
+                .value()
+                .attr("data-src")
+                .or_else(|| img.value().attr("data-lazy-src"))
+                .or_else(|| img.value().attr("data-original"))
+                .or_else(|| img.value().attr("src"))
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    img.value()
+                        .attr("srcset")
+                        .map(|s| clean_attr_url_value("srcset", s))
+                });
+            if let Some(src) = src_opt.filter(|s| !s.trim().is_empty()) {
+                let abs = resolve_url_against_base(base_url, &src);
                 let original = img.html();
                 let alt = img.value().attr("alt").unwrap_or("");
                 let updated = format!("<img src=\"{abs}\" alt=\"{alt}\" />");
@@ -457,6 +477,28 @@ pub fn clean_novel_chapter(
         }
         for (orig, upd) in replacements {
             cleaned_html = cleaned_html.replace(&orig, &upd);
+        }
+    }
+
+    // Remove empty paragraph / div boilerplate nodes left behind after stripping ads
+    {
+        let frag = Html::parse_fragment(&cleaned_html);
+        if let Ok(empty_sel) = Selector::parse("p, div") {
+            let img_sel = Selector::parse("img").ok();
+            let to_drop: Vec<String> = frag
+                .select(&empty_sel)
+                .filter(|el| {
+                    let has_img = img_sel
+                        .as_ref()
+                        .map(|s| el.select(s).next().is_some())
+                        .unwrap_or(false);
+                    !has_img && el.text().collect::<String>().trim().is_empty()
+                })
+                .map(|el| el.html())
+                .collect();
+            for snippet in to_drop {
+                cleaned_html = cleaned_html.replace(&snippet, "");
+            }
         }
     }
 

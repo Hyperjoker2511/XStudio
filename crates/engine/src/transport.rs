@@ -38,6 +38,12 @@ pub struct TransportResponse {
 #[async_trait]
 pub trait HttpTransport: Send + Sync {
     async fn execute(&self, req: TransportRequest) -> Result<TransportResponse, EngineError>;
+
+    /// Executes the request and returns the raw response even on HTTP 4xx/5xx statuses.
+    /// Used by auto-detection and diagnostics to distinguish Cloudflare 403 vs origin 502/504.
+    async fn execute_raw(&self, req: TransportRequest) -> Result<TransportResponse, EngineError> {
+        self.execute(req).await
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -122,6 +128,19 @@ impl ReqwestTransport {
 #[async_trait]
 impl HttpTransport for ReqwestTransport {
     async fn execute(&self, req: TransportRequest) -> Result<TransportResponse, EngineError> {
+        let resp = self.execute_raw(req).await?;
+        if resp.status >= 400 {
+            let preview: String = resp.body.chars().take(240).collect();
+            return Err(EngineError::HttpStatus {
+                url: resp.final_url,
+                status: resp.status,
+                body_preview: preview,
+            });
+        }
+        Ok(resp)
+    }
+
+    async fn execute_raw(&self, req: TransportRequest) -> Result<TransportResponse, EngineError> {
         if let Some(interval) = self.min_interval {
             let mut guard = self.last_request.lock().await;
             if let Some(prev) = *guard {
@@ -183,15 +202,6 @@ impl HttpTransport for ReqwestTransport {
             url: final_url.clone(),
             message: e.to_string(),
         })?;
-
-        if status >= 400 {
-            let preview: String = body.chars().take(240).collect();
-            return Err(EngineError::HttpStatus {
-                url: final_url,
-                status,
-                body_preview: preview,
-            });
-        }
 
         Ok(TransportResponse {
             status,

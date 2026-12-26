@@ -1,0 +1,2 @@
+-keep class com.xstudio.app.core.XStudioNative { *; }
+-keepattributes *Annotation*, Signature

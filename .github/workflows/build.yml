@@ -3,9 +3,23 @@ name: XStudio Build & Windows Release
 on:
   push:
     branches: [main, master]
+    paths:
+      - "ui/**"
+      - "src-tauri/**"
+      - "build-windows.ps1"
+      - "crates/cli/**"
+      - "crates/android-builder/**"
+      - ".github/workflows/build.yml"
     tags: ["v*"]
   pull_request:
     branches: [main, master]
+    paths:
+      - "ui/**"
+      - "src-tauri/**"
+      - "build-windows.ps1"
+      - "crates/cli/**"
+      - "crates/android-builder/**"
+      - ".github/workflows/build.yml"
   workflow_dispatch:
 
 jobs:

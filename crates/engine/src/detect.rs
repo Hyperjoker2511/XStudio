@@ -6,12 +6,40 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use url::Url;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SiteDiagnosis {
+    Ok,
+    SiteDown,
+    CloudflareOrGuard,
+    MirrorRedirect,
+    SpaNeedsBrowser,
+    SelectorMismatch,
+    NetworkTimeout,
+}
+
+impl Default for SiteDiagnosis {
+    fn default() -> Self {
+        Self::Ok
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SiteDetectionReport {
     pub site_title: String,
     pub lang: String,
     pub architecture: String,
+    #[serde(default)]
+    pub template_family: String,
+    #[serde(default)]
+    pub diagnosis: SiteDiagnosis,
+    #[serde(default)]
+    pub http_status: u16,
+    #[serde(default)]
+    pub final_url: String,
+    #[serde(default)]
+    pub redirected_host: Option<String>,
     pub suggested_media_type: MediaType,
     pub challenge_detected: bool,
     pub has_next_data: bool,
@@ -74,6 +102,7 @@ const KNOWN_CARD_SELECTORS: &[&str] = &[
     ".manga-card",
     ".novel-item",
     ".book-item",
+    ".w-dyn-item",
     ".items .item",
     "article.bs",
     "article[class*='card']",
@@ -113,7 +142,7 @@ pub async fn auto_detect_site(
         .map(|s| s.to_string());
     let transport = ReqwestTransport::new(ua, 20, 4.0, cookies)?;
     let resp = transport
-        .execute(TransportRequest {
+        .execute_raw(TransportRequest {
             method: HttpMethod::Get,
             url: url.to_string(),
             headers: BTreeMap::new(),
@@ -122,10 +151,31 @@ pub async fn auto_detect_site(
         })
         .await?;
 
-    Ok(detect_from_html(url, &resp.body, resp.status))
+    Ok(detect_from_response(
+        url,
+        &resp.final_url,
+        resp.status,
+        &resp.headers,
+        &resp.body,
+    ))
 }
 
 pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionReport {
+    detect_from_response(url, url, status, &BTreeMap::new(), html)
+}
+
+pub fn detect_from_response(
+    original_url: &str,
+    final_url: &str,
+    status: u16,
+    headers: &BTreeMap<String, String>,
+    html: &str,
+) -> SiteDetectionReport {
+    let url = if final_url.trim().is_empty() {
+        original_url
+    } else {
+        final_url
+    };
     let doc = Html::parse_document(html);
     let lower_html = html.to_lowercase();
 
@@ -140,6 +190,7 @@ pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionRepo
                 .and_then(|u| u.host_str().map(|h| h.to_string()))
                 .unwrap_or_else(|| "Target Site".into())
         });
+    let lower_title = site_title.to_lowercase();
 
     let lang = Selector::parse("html")
         .ok()
@@ -149,13 +200,50 @@ pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionRepo
         .filter(|l| !l.is_empty())
         .unwrap_or_else(|| "en".into());
 
-    let challenge_detected = status == 403
-        || status == 503
-        || lower_html.contains("cf-browser-verification")
-        || lower_html.contains("challenges.cloudflare.com")
-        || lower_html.contains("<title>just a moment")
-        || lower_html.contains("attention required! | cloudflare")
-        || lower_html.contains("ddos-guard");
+    let redirected_host = {
+        let orig_host = Url::parse(original_url)
+            .ok()
+            .and_then(|u| u.host_str().map(|s| s.to_lowercase()));
+        let fin_host = Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(|s| s.to_lowercase()));
+        match (orig_host, fin_host) {
+            (Some(a), Some(b))
+                if a.trim_start_matches("www.") != b.trim_start_matches("www.") =>
+            {
+                Some(b)
+            }
+            _ => None,
+        }
+    };
+
+    let cf_mitigated = headers
+        .iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("cf-mitigated") && v.to_lowercase().contains("challenge"));
+
+    let site_down = matches!(status, 500 | 502 | 504 | 520..=527)
+        || (status == 503
+            && !lower_html.contains("cf-browser-verification")
+            && !lower_title.contains("just a moment")
+            && !cf_mitigated)
+        || lower_title.contains("bad gateway")
+        || lower_title.contains("gateway time-out");
+
+    // Avoid false-positive challenge flags on full 200 OK pages that merely embed a Turnstile widget
+    // for login/comments (e.g., Webflow novel sites).
+    let challenge_detected = !site_down
+        && (cf_mitigated
+            || status == 403
+            || (status == 503
+                && (lower_html.contains("cf-browser-verification")
+                    || lower_title.contains("just a moment")))
+            || lower_title.contains("just a moment")
+            || lower_title.contains("attention required! | cloudflare")
+            || lower_title.contains("ddos-guard")
+            || (html.len() < 15_000
+                && (lower_html.contains("cf-browser-verification")
+                    || lower_html.contains("challenges.cloudflare.com")
+                    || lower_html.contains("ddos-guard"))));
 
     let has_next_data = Selector::parse("script#__NEXT_DATA__")
         .ok()
@@ -172,11 +260,18 @@ pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionRepo
             .ok()
             .map(|sel| doc.select(&sel).next().is_some())
             .unwrap_or(false);
+    let is_webflow = lower_html.contains("data-wf-page-id")
+        || lower_html.contains("webflow.com")
+        || Selector::parse(".w-dyn-item")
+            .ok()
+            .map(|sel| doc.select(&sel).next().is_some())
+            .unwrap_or(false);
     let anchor_count = Selector::parse("a[href]")
         .ok()
         .map(|s| doc.select(&s).take(8).count())
         .unwrap_or(0);
     let is_spa_shell = !challenge_detected
+        && !site_down
         && anchor_count < 5
         && Selector::parse("#root, #app, #__next")
             .ok()
@@ -186,9 +281,18 @@ pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionRepo
     let suggested_media_type = infer_media_type(url, &site_title, &lower_html);
 
     let mut hints = Vec::new();
-    if challenge_detected {
+    if let Some(ref new_host) = redirected_host {
+        hints.push(format!(
+            "Site redirected to mirror `{new_host}`. Tap Switch Mirror to update Base URL."
+        ));
+    }
+    if site_down {
+        hints.push(format!(
+            "Origin server appears down (HTTP {status}). This is a website outage, not a broken selector."
+        ));
+    } else if challenge_detected {
         hints.push(
-            "Site returned a verification or access guard. Open it in the right-hand browser, complete the check, and click Sync."
+            "Site returned a Cloudflare / bot guard. Open it in the built-in browser, clear the check, and tap Sync Cookies & UA."
                 .into(),
         );
     }
@@ -204,6 +308,9 @@ pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionRepo
     if is_madara {
         hints.push("Detected WordPress / Madara layout (.page-item-detail cards).".into());
     }
+    if is_webflow {
+        hints.push("Detected Webflow CMS layout (.w-dyn-item / data-wf-page-id).".into());
+    }
 
     // 1. Find card list selector via known templates or structural cluster heuristic
     let (popular_selector, matched_cards_count, sample_card) = detect_card_selector(&doc);
@@ -211,9 +318,9 @@ pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionRepo
         hints.push(format!(
             "Found {matched_cards_count} repeating item card(s) matching `{sel}`."
         ));
-    } else if !challenge_detected && !is_spa_shell {
+    } else if !challenge_detected && !site_down && !is_spa_shell {
         hints.push(
-            "No standard card grid matched automatically. Open the site in WebView2, click Pick, and tap any anime/manga/novel card."
+            "No standard card grid matched automatically. Open the site in the built-in browser, tap Pick, and tap any anime/manga/novel card."
                 .into(),
         );
     }
@@ -295,7 +402,9 @@ pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionRepo
         ));
     }
 
-    let architecture = if challenge_detected {
+    let architecture = if site_down {
+        format!("Site Down (HTTP {status})")
+    } else if challenge_detected {
         "Guarded / Challenge".into()
     } else if has_next_data {
         "Next.js SSR".into()
@@ -303,6 +412,8 @@ pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionRepo
         "SSR JSON Hydration".into()
     } else if is_madara {
         "WordPress / Madara".into()
+    } else if is_webflow {
+        "Webflow CMS".into()
     } else if has_nuxt {
         "Nuxt SSR".into()
     } else if is_spa_shell {
@@ -313,10 +424,52 @@ pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionRepo
         "Custom / API Driven".into()
     };
 
+    let template_family = if is_madara {
+        "madara"
+    } else if is_webflow {
+        "webflow"
+    } else if has_next_data {
+        "nextjs_ssr"
+    } else if has_initial_data {
+        "ssr_json"
+    } else if is_spa_shell {
+        "spa_api"
+    } else if matched_cards_count > 0 {
+        "html_grid"
+    } else {
+        "custom"
+    }
+    .to_string();
+
+    let diagnosis = if site_down {
+        SiteDiagnosis::SiteDown
+    } else if challenge_detected {
+        SiteDiagnosis::CloudflareOrGuard
+    } else if is_spa_shell {
+        SiteDiagnosis::SpaNeedsBrowser
+    } else if redirected_host.is_some() && matched_cards_count == 0 && script_items_path.is_none() {
+        SiteDiagnosis::MirrorRedirect
+    } else if matched_cards_count == 0
+        && script_items_path.is_none()
+        && entries_count == 0
+        && novel_content_selector.is_none()
+        && manga_page_selector.is_none()
+        && details_synopsis_selector.is_none()
+    {
+        SiteDiagnosis::SelectorMismatch
+    } else {
+        SiteDiagnosis::Ok
+    };
+
     SiteDetectionReport {
         site_title,
         lang,
         architecture,
+        template_family,
+        diagnosis,
+        http_status: status,
+        final_url: url.to_string(),
+        redirected_host,
         suggested_media_type,
         challenge_detected,
         has_next_data,
@@ -353,24 +506,27 @@ pub fn detect_from_html(url: &str, html: &str, status: u16) -> SiteDetectionRepo
 
 pub fn friendly_stage_hint(stage: &str, detail: &str) -> String {
     let low = detail.to_lowercase();
+    if low.contains("502") || low.contains("504") || low.contains("bad gateway") || low.contains("522") || low.contains("524") {
+        return "The website's origin server appears down (502/504/52x). This is not a selector bug — retry later or switch mirror.".into();
+    }
     if low.contains("403") || low.contains("401") || low.contains("cloudflare") {
-        return "The site blocked the request (403/401). Open the site in the right-hand browser, pass any check or login, click Sync, then retry.".into();
+        return "The site blocked the request (403/401). Open the site in the built-in browser, pass any check or login, tap Sync, then retry.".into();
     }
     if low.contains("0 items") || low.contains("empty") || low.contains("did not find") {
         return match stage {
             "popular" | "latest" | "search" => {
-                "No series cards matched your selector. Open a listing page in WebView2, click Pick on Item Selector, and tap one series card.".into()
+                "No series cards matched your selector. Open a listing page in the built-in browser, tap Pick, and tap one series card.".into()
             }
             "details" => {
-                "Title or cover wasn't found. Open a specific anime/manga/novel info page in WebView2 and Pick the title and synopsis.".into()
+                "Title or cover wasn't found. Open a specific anime/manga/novel info page in the built-in browser and Pick the title and synopsis.".into()
             }
             "entries" => {
                 "No episodes or chapters matched. Open a series page where the episode/chapter list is visible and Pick one episode link.".into()
             }
             "content" => {
-                "No video/page/text found. If the video loads from an external player or API, check the Network tab in the bottom drawer or add a HostResolve step.".into()
+                "No video/page/text found. If media loads from an external player or API, check the Network tab or add a HostResolve step.".into()
             }
-            _ => "Stage returned empty results — verify the URL and selectors in WebView2.".into(),
+            _ => "Stage returned empty results — verify the URL and selectors in the built-in browser.".into(),
         };
     }
     if low.contains("timed out") || low.contains("timeout") {
