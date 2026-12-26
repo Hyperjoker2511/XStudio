@@ -219,7 +219,7 @@ object InspectorJs {
     return origSend.apply(this, arguments);
   };
 
-  window.__xstudioSnapshot = function() {
+  window.__xstudioSnapshot = function(mode) {
     try {
       const clone = document.documentElement.cloneNode(true);
       clone.querySelectorAll("style, svg path, noscript").forEach((n) => n.remove());
@@ -230,9 +230,9 @@ object InspectorJs {
         if (!isJson && !keep) s.textContent = "";
         else if (s.textContent && s.textContent.length > 160000) s.textContent = "";
       });
-      send("dom", { url: window.location.href, html: clone.outerHTML.slice(0, 260000) });
+      send(mode === "autobuild" ? "autobuild" : "dom", { url: window.location.href, html: clone.outerHTML.slice(0, 260000) });
     } catch (_) {
-      send("dom", { url: window.location.href, html: "" });
+      send(mode === "autobuild" ? "autobuild" : "dom", { url: window.location.href, html: "" });
     }
   };
 })();

@@ -187,6 +187,41 @@ fun WizardScreen(
             }
         }
 
+        // At-a-glance Setup Checklist (Beginners & Advanced Users)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(StudioBlack)
+                .border(0.5.dp, StudioBorder)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val checks = listOf(
+                Triple("Site", summary.baseUrl.isNotBlank() && !summary.baseUrl.contains("example.com"), 1),
+                Triple("List", summary.popularUrl.isNotBlank() && !summary.popularUrl.contains("example.com"), 2),
+                Triple("Search", summary.searchUrl.isNotBlank(), 2),
+                Triple("Info", summary.detailsTitleSel.isNotBlank(), 3),
+                Triple(if (summary.mediaType == "anime") "Episodes" else "Chapters", summary.entriesItemSel.isNotBlank(), 4),
+            )
+            checks.forEach { (label, ok, targetStep) ->
+                Row(
+                    modifier = Modifier.clickable { onStepChange(targetStep) },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        if (ok) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
+                        contentDescription = null,
+                        tint = if (ok) StudioSuccess else StudioMuted,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text(label, fontSize = 10.sp, color = if (ok) Color.White else StudioMuted, fontWeight = if (ok) FontWeight.Medium else FontWeight.Normal)
+                }
+            }
+        }
+
         Column(
             modifier = Modifier
                 .weight(1f)

@@ -120,6 +120,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _deviceCodePrompt = MutableStateFlow<String?>(null)
     val deviceCodePrompt: StateFlow<String?> = _deviceCodePrompt.asStateFlow()
 
+    private val _signInError = MutableStateFlow<String?>(null)
+    val signInError: StateFlow<String?> = _signInError.asStateFlow()
+
+    private val _capturedStreamCount = MutableStateFlow(0)
+    val capturedStreamCount: StateFlow<Int> = _capturedStreamCount.asStateFlow()
+
     init {
         viewModelScope.launch {
             refreshSites()
@@ -229,11 +235,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val next = (listOf(req) + cur).take(120)
         _capturedRequests.value = next
         _capturedApis.value = next.filter { looksLikeCatalogJsonApi(it) }.take(8)
+        _capturedStreamCount.value = next.count { it.kind == "media" || it.kind == "subtitle" }
     }
 
     fun clearRequests() {
         _capturedRequests.value = emptyList()
         _capturedApis.value = emptyList()
+        _capturedStreamCount.value = 0
     }
 
     fun syncCookies(list: List<CookieEntry>, ua: String) {
@@ -758,15 +766,96 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---- 1-Tap Auto-Build From Browser ----
+
+    fun autoBuildFromBrowser(url: String, html: String, cookies: List<CookieEntry>, ua: String) = viewModelScope.launch {
+        _isBusy.value = true
+        _stageError.value = null
+        try {
+            if (cookies.isNotEmpty() || ua.isNotBlank()) {
+                syncCookies(cookies, ua)
+            }
+            val origin = runCatching {
+                val u = URI(url)
+                "${u.scheme}://${u.host}"
+            }.getOrDefault(url)
+            if (origin.isNotBlank()) {
+                updateField("meta.baseUrl", origin)
+            }
+
+            val bestApi = _capturedApis.value.firstOrNull()
+            val bestMedia = _capturedRequests.value.firstOrNull { it.kind == "media" }
+            if (bestMedia != null && _summary.value.mediaType == "anime") {
+                importCapturedRequest(bestMedia)
+                AppLogger.info("AutoBuild", "Captured video stream: ${bestMedia.url.take(80)}")
+            }
+
+            if (bestApi != null) {
+                importCapturedRequest(bestApi)
+                _previewEmptyHint.value = null
+                _stagePreviewTitle.value = "Auto-Built from Browser API"
+                _stagePreviewBody.value = "Auto-mapped JSON API:\n${bestApi.url}" +
+                    (if (bestMedia != null) "\n\nAlso captured video stream:\n${bestMedia.url}" else "") +
+                    "\n\nTap 'Test List' below to verify live cards."
+                _wizardStep.value = 2
+                _activeTab.value = 1
+                return@launch
+            }
+
+            if (html.isNotBlank() && !isEpisodeOrChapterUrl(url)) {
+                val rep = XStudioNative.autoDetectHtml(url, html, 200)
+                _detectionReport.value = rep
+                if (rep.matchedCardsCount > 0 || rep.scriptItemsPath != null) {
+                    applyDetection(rep)
+                    _activeTab.value = 1
+                    AppLogger.info("AutoBuild", "Auto-applied ${rep.matchedCardsCount} card(s) from live DOM")
+                    return@launch
+                }
+            } else if (isEpisodeOrChapterUrl(url)) {
+                _sampleUrl.value = url
+            }
+
+            _activeTab.value = 1
+            _wizardStep.value = 2
+            _stagePreviewTitle.value = "Synced from Browser"
+            _previewEmptyHint.value = if (bestMedia != null) {
+                "Video stream captured! Open the home/listing page in Browser and tap Auto-Build again so we can capture the anime list too."
+            } else {
+                "Cookies & browser session synced! Scroll or search on the site in Browser so its JSON API or cards load, then tap Auto-Build again."
+            }
+        } catch (e: Exception) {
+            _stageError.value = e.message
+            AppLogger.error("AutoBuild", e.message ?: "Auto-build failed")
+        } finally {
+            _isBusy.value = false
+        }
+    }
+
     // ---- GitHub Auth & Zero-Touch Auto Workflow ----
 
-    fun startDeviceLogin() = viewModelScope.launch {
-        val clientId = BuildConfig.GITHUB_OAUTH_CLIENT_ID
-        if (clientId.isBlank()) return@launch
+    fun saveOauthClientId(clientId: String) = viewModelScope.launch {
+        prefs.setOauthClientId(clientId)
+        _signInError.value = null
+        AppLogger.info("GitHub", "Saved OAuth Client ID")
+    }
+
+    fun startDeviceLogin(overrideClientId: String = "") = viewModelScope.launch {
+        _signInError.value = null
+        val clientId = overrideClientId.trim()
+            .ifBlank { prefs.oauthClientId.first().trim() }
+            .ifBlank { BuildConfig.GITHUB_OAUTH_CLIENT_ID.trim() }
+        if (clientId.isBlank()) {
+            _signInError.value = "No GitHub OAuth Client ID configured. Use the 10-second Pre-filled Token button below, or paste your OAuth App Client ID under Optional Device Flow."
+            return@launch
+        }
         _isBusy.value = true
         try {
             val dev = gh.requestDeviceCode(clientId)
             _deviceCodePrompt.value = dev.userCode
+            runCatching {
+                val cm = getApplication<Application>().getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("GitHub Code", dev.userCode))
+            }
             val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(dev.verificationUri))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             getApplication<Application>().startActivity(browserIntent)
@@ -780,7 +869,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             _deviceCodePrompt.value = null
+            _signInError.value = "Device login timed out. Tap Sign in with GitHub to try again."
         } catch (e: Exception) {
+            _signInError.value = e.message ?: "Device login failed"
             AppLogger.error("GitHub", e.message ?: "Device login failed")
         } finally {
             _isBusy.value = false
@@ -789,12 +880,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveGitHubToken(token: String) = viewModelScope.launch {
         _isBusy.value = true
+        _signInError.value = null
         try {
             val user = gh.getCurrentUser(token.trim())
             prefs.githubToken = token.trim()
             _gitHubUser.value = user
             AppLogger.info("GitHub", "Signed in as @${user.login}")
         } catch (e: Exception) {
+            _signInError.value = e.message ?: "Invalid GitHub token"
             AppLogger.error("GitHub", e.message ?: "Invalid token")
         } finally {
             _isBusy.value = false
@@ -805,6 +898,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         prefs.clearGitHubSession()
         prefs.setRepo("")
         _gitHubUser.value = null
+        _signInError.value = null
         AppLogger.info("GitHub", "Signed out")
     }
 

@@ -1,16 +1,18 @@
 package com.xstudio.app.ui.builds
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,9 +23,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Login
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -37,6 +44,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +65,7 @@ import coil.compose.AsyncImage
 import com.xstudio.app.BuildConfig
 import com.xstudio.app.core.BuildRecord
 import com.xstudio.app.core.GitHubUser
+import com.xstudio.app.core.XStudioNative
 import com.xstudio.app.data.LogLine
 import com.xstudio.app.ui.theme.StudioBlack
 import com.xstudio.app.ui.theme.StudioBorder
@@ -77,9 +86,12 @@ fun BuildsScreen(
     activeRepo: String,
     keystoreReady: Boolean,
     dynamicColor: Boolean,
+    savedOauthClientId: String,
     deviceCodePrompt: String?,
+    signInError: String?,
     isBusy: Boolean,
-    onStartDeviceLogin: () -> Unit,
+    onStartDeviceLogin: (String) -> Unit,
+    onSaveOauthClientId: (String) -> Unit,
     onSavePat: (String) -> Unit,
     onSignOut: () -> Unit,
     onAutoSetupRepo: (repoName: String, isPrivate: Boolean) -> Unit,
@@ -91,10 +103,13 @@ fun BuildsScreen(
 ) {
     val context = LocalContext.current
     var patInput by remember { mutableStateOf("") }
+    var clientIdInput by remember(savedOauthClientId) { mutableStateOf(savedOauthClientId) }
     var repoName by remember { mutableStateOf("xstudio-extensions") }
     var signingPass by remember { mutableStateOf("") }
     var isPrivateRepo by remember { mutableStateOf(true) }
     var showLogs by remember { mutableStateOf(false) }
+    var showOauthSetup by remember { mutableStateOf(false) }
+    val hasOauthClientId = savedOauthClientId.isNotBlank() || BuildConfig.GITHUB_OAUTH_CLIENT_ID.isNotBlank()
 
     Column(
         modifier = Modifier
@@ -106,7 +121,7 @@ fun BuildsScreen(
     ) {
         Text("Builds & GitHub", style = MaterialTheme.typography.titleLarge, color = Color.White)
 
-        if (!com.xstudio.app.core.XStudioNative.isLoaded) {
+        if (!XStudioNative.isLoaded) {
             Surface(
                 color = Color(0xFF23180A),
                 shape = RoundedCornerShape(10.dp),
@@ -129,22 +144,24 @@ fun BuildsScreen(
         ) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (gitHubUser == null) {
-                    Text("Connect GitHub (Auto APK Builds)", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                    Text("Sign in to GitHub", style = MaterialTheme.typography.titleMedium, color = Color.White)
                     Text(
-                        "XStudio pushes generated Kotlin source to your repo, builds the signed APK in GitHub Actions, and downloads it right back to your phone.",
+                        "Connect once and XStudio automatically creates your extensions repo, builds signed APKs in the cloud, and downloads them to your phone.",
                         fontSize = 11.sp,
                         color = StudioSubtext,
                         lineHeight = 15.sp,
                     )
 
-                    if (BuildConfig.GITHUB_OAUTH_CLIENT_ID.isNotBlank()) {
+                    if (hasOauthClientId) {
                         Button(
-                            onClick = onStartDeviceLogin,
+                            onClick = { onStartDeviceLogin(clientIdInput) },
                             enabled = !isBusy,
                             colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = StudioBlack),
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(8.dp),
                         ) {
+                            Icon(Icons.Default.Login, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
                             Text("Sign in with GitHub", fontWeight = FontWeight.SemiBold)
                         }
                     }
@@ -153,45 +170,152 @@ fun BuildsScreen(
                         Surface(
                             color = StudioBlack,
                             shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth().border(1.dp, StudioBorder, RoundedCornerShape(8.dp)),
+                            modifier = Modifier.fillMaxWidth().border(1.dp, StudioSuccess.copy(alpha = 0.5f), RoundedCornerShape(8.dp)),
                         ) {
                             Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("Enter this code on GitHub:", fontSize = 11.sp, color = StudioSubtext)
-                                Text(code, fontFamily = FontFamily.Monospace, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                Text("Code copied! Paste it on GitHub:", fontSize = 11.sp, color = StudioSubtext)
+                                Text(code, fontFamily = FontFamily.Monospace, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
                             }
                         }
                     }
 
-                    OutlinedTextField(
-                        value = patInput,
-                        onValueChange = { patInput = it },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        label = { Text("Personal Access Token (repo + workflow)", fontSize = 11.sp) },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = StudioBlack,
-                            unfocusedContainerColor = StudioBlack,
-                            focusedBorderColor = Color.White,
-                            unfocusedBorderColor = StudioBorder,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Button(
-                        onClick = {
-                            if (patInput.isNotBlank()) {
-                                onSavePat(patInput)
-                                patInput = ""
-                            }
-                        },
-                        enabled = !isBusy && patInput.isNotBlank(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = StudioBlack),
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(8.dp),
+                    // 10-Second Pre-Filled Token Flow (No OAuth App Required)
+                    Surface(
+                        color = StudioBlack,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().border(1.dp, StudioBorder, RoundedCornerShape(10.dp)),
                     ) {
-                        if (isBusy) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = StudioBlack)
-                        else Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Connect Token", fontWeight = FontWeight.SemiBold)
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                if (hasOauthClientId) "Or quick connect with a token (10s)" else "Quick Sign-In (10 seconds)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                            )
+                            Text(
+                                "1. Tap Open GitHub (permissions pre-checked)\n2. Scroll down and tap Generate token\n3. Copy it, come back, and tap Paste",
+                                fontSize = 11.sp,
+                                color = StudioSubtext,
+                                lineHeight = 16.sp,
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    val url = "https://github.com/settings/tokens/new?description=XStudio+Android&scopes=repo,workflow,read:user"
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("1. Open GitHub (Pre-filled)", fontSize = 12.sp)
+                            }
+
+                            OutlinedTextField(
+                                value = patInput,
+                                onValueChange = { patInput = it },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                label = { Text("2. Paste GitHub Token", fontSize = 11.sp) },
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            val clip = cm.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
+                                            if (clip.isNotBlank()) patInput = clip
+                                        },
+                                    ) {
+                                        Icon(Icons.Default.ContentPaste, contentDescription = "Paste", tint = Color.White, modifier = Modifier.size(18.dp))
+                                    }
+                                },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = StudioSurface,
+                                    unfocusedContainerColor = StudioSurface,
+                                    focusedBorderColor = Color.White,
+                                    unfocusedBorderColor = StudioBorder,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+
+                            Button(
+                                onClick = {
+                                    if (patInput.isNotBlank()) {
+                                        onSavePat(patInput)
+                                        patInput = ""
+                                    }
+                                },
+                                enabled = !isBusy && patInput.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = StudioBlack),
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                if (isBusy) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = StudioBlack)
+                                else Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("3. Connect GitHub", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+
+                    signInError?.let { err ->
+                        Surface(
+                            color = Color(0xFF231215),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth().border(1.dp, StudioError.copy(alpha = 0.4f), RoundedCornerShape(8.dp)),
+                        ) {
+                            Text(err, color = Color(0xFFFECDD3), fontSize = 11.sp, lineHeight = 15.sp, modifier = Modifier.padding(10.dp))
+                        }
+                    }
+
+                    // Optional Device Flow OAuth Client ID
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showOauthSetup = !showOauthSetup }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Optional: Enable Browser OAuth Sign-In", fontSize = 11.sp, color = StudioMuted, modifier = Modifier.weight(1f))
+                        Icon(if (showOauthSetup) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null, tint = StudioMuted, modifier = Modifier.size(16.dp))
+                    }
+                    if (showOauthSetup) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                "Create a free GitHub OAuth App with Device Flow enabled and paste only its public Client ID here (no secret needed).",
+                                fontSize = 10.sp,
+                                color = StudioSubtext,
+                                lineHeight = 14.sp,
+                            )
+                            TextButton(
+                                onClick = {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/settings/applications/new")))
+                                },
+                            ) {
+                                Text("Open GitHub OAuth App Settings", fontSize = 11.sp)
+                            }
+                            OutlinedTextField(
+                                value = clientIdInput,
+                                onValueChange = { clientIdInput = it },
+                                singleLine = true,
+                                label = { Text("OAuth App Client ID (Ov23...)", fontSize = 11.sp) },
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = StudioBlack,
+                                    unfocusedContainerColor = StudioBlack,
+                                    focusedBorderColor = Color.White,
+                                    unfocusedBorderColor = StudioBorder,
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedButton(
+                                onClick = { onSaveOauthClientId(clientIdInput) },
+                                enabled = clientIdInput.isNotBlank(),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Save Client ID", fontSize = 11.sp)
+                            }
+                        }
                     }
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -225,7 +349,7 @@ fun BuildsScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Private repo (direct APK installs only)", fontSize = 11.sp, color = StudioSubtext, modifier = Modifier.weight(1f))
+                            Text("Private repo (only visible to you)", fontSize = 11.sp, color = StudioSubtext, modifier = Modifier.weight(1f))
                             Switch(checked = isPrivateRepo, onCheckedChange = { isPrivateRepo = it })
                         }
                         Button(
@@ -235,7 +359,8 @@ fun BuildsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(8.dp),
                         ) {
-                            Text("Auto-Setup Repo & Workflow", fontWeight = FontWeight.SemiBold)
+                            if (isBusy) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = StudioBlack)
+                            Text(if (isBusy) " Setting up..." else "1-Tap Setup Repo & Workflow", fontWeight = FontWeight.SemiBold)
                         }
                     } else {
                         Text("Repo: $activeRepo", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = StudioSuccess)

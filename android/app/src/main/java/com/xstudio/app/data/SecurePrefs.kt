@@ -18,6 +18,7 @@ class SecurePrefs(private val context: Context) {
     private val keyRepoBranch = stringPreferencesKey("github_repo_branch")
     private val keyTemplateIndexUrl = stringPreferencesKey("template_index_url")
     private val keyKeystoreReady = booleanPreferencesKey("keystore_ready")
+    private val keyOauthClientId = stringPreferencesKey("github_oauth_client_id")
 
     private val encryptedPrefs by lazy {
         val masterKey = MasterKey.Builder(context)
@@ -57,6 +58,7 @@ class SecurePrefs(private val context: Context) {
     val repoBranch: Flow<String> = context.settingsStore.data.map { it[keyRepoBranch] ?: "main" }
     val templateIndexUrl: Flow<String> = context.settingsStore.data.map { it[keyTemplateIndexUrl] ?: "" }
     val keystoreReady: Flow<Boolean> = context.settingsStore.data.map { it[keyKeystoreReady] ?: false }
+    val oauthClientId: Flow<String> = context.settingsStore.data.map { it[keyOauthClientId] ?: "" }
 
     suspend fun setDynamicColor(enabled: Boolean) {
         context.settingsStore.edit { it[keyDynamicColor] = enabled }
@@ -71,6 +73,10 @@ class SecurePrefs(private val context: Context) {
 
     suspend fun setKeystoreReady(ready: Boolean) {
         context.settingsStore.edit { it[keyKeystoreReady] = ready }
+    }
+
+    suspend fun setOauthClientId(clientId: String) {
+        context.settingsStore.edit { it[keyOauthClientId] = clientId.trim() }
     }
 
     suspend fun setTemplateIndexUrl(url: String) {

@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
             val dynamicColor by vm.prefs.dynamicColor.collectAsState(initial = false)
             val activeRepo by vm.prefs.repoFullName.collectAsState(initial = "")
             val keystoreReady by vm.prefs.keystoreReady.collectAsState(initial = false)
+            val savedOauthClientId by vm.prefs.oauthClientId.collectAsState(initial = "")
             val activeTab by vm.activeTab.collectAsState()
             val sites by vm.sites.collectAsState()
             val builds by vm.builds.collectAsState()
@@ -68,6 +69,7 @@ class MainActivity : ComponentActivity() {
             val cookies by vm.cookies.collectAsState()
             val captured by vm.capturedRequests.collectAsState()
             val capturedApis by vm.capturedApis.collectAsState()
+            val capturedStreamCount by vm.capturedStreamCount.collectAsState()
             val detection by vm.detectionReport.collectAsState()
             val health by vm.healthReport.collectAsState()
             val previewTitle by vm.stagePreviewTitle.collectAsState()
@@ -78,6 +80,7 @@ class MainActivity : ComponentActivity() {
             val isBusy by vm.isBusy.collectAsState()
             val ghUser by vm.gitHubUser.collectAsState()
             val deviceCode by vm.deviceCodePrompt.collectAsState()
+            val signInError by vm.signInError.collectAsState()
 
             XStudioTheme(useDynamicColor = dynamicColor) {
                 Scaffold(
@@ -156,11 +159,14 @@ class MainActivity : ComponentActivity() {
                                 currentUrl = browserUrl,
                                 pickerField = pickerField,
                                 capturedRequests = captured,
+                                capturedApiCount = capturedApis.size,
+                                capturedStreamCount = capturedStreamCount,
                                 cookiesCount = cookies.size,
                                 onUrlChange = vm::setBrowserUrl,
                                 onCapturedRequest = vm::onCapturedRequest,
                                 onElementPicked = vm::applyPickedElement,
                                 onDomSnapshot = vm::onDomSnapshot,
+                                onAutoBuild = vm::autoBuildFromBrowser,
                                 onSyncCookies = vm::syncCookies,
                                 onImportRequest = vm::importCapturedRequest,
                                 onClearRequests = vm::clearRequests,
@@ -186,9 +192,12 @@ class MainActivity : ComponentActivity() {
                                 activeRepo = activeRepo,
                                 keystoreReady = keystoreReady,
                                 dynamicColor = dynamicColor,
+                                savedOauthClientId = savedOauthClientId,
                                 deviceCodePrompt = deviceCode,
+                                signInError = signInError,
                                 isBusy = isBusy,
                                 onStartDeviceLogin = vm::startDeviceLogin,
+                                onSaveOauthClientId = vm::saveOauthClientId,
                                 onSavePat = vm::saveGitHubToken,
                                 onSignOut = vm::signOutGitHub,
                                 onAutoSetupRepo = vm::autoSetupRepo,

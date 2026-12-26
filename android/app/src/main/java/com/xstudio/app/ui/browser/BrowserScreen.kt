@@ -95,11 +95,14 @@ fun BrowserScreen(
     currentUrl: String,
     pickerField: String?,
     capturedRequests: List<CapturedRequest>,
+    capturedApiCount: Int,
+    capturedStreamCount: Int,
     cookiesCount: Int,
     onUrlChange: (String) -> Unit,
     onCapturedRequest: (CapturedRequest) -> Unit,
     onElementPicked: (PickedElement) -> Unit,
     onDomSnapshot: (url: String, html: String) -> Unit,
+    onAutoBuild: (url: String, html: String, cookies: List<CookieEntry>, userAgent: String) -> Unit,
     onSyncCookies: (List<CookieEntry>, userAgent: String) -> Unit,
     onImportRequest: (CapturedRequest) -> Unit,
     onClearRequests: () -> Unit,
@@ -154,6 +157,13 @@ fun BrowserScreen(
                                         val u = obj["url"]?.jsonPrimitive?.content ?: ""
                                         val h = obj["html"]?.jsonPrimitive?.content ?: ""
                                         onDomSnapshot(u, h)
+                                    }
+                                    "autobuild" -> {
+                                        val obj = XStudioNative.json.parseToJsonElement(payloadJson).jsonObject
+                                        val u = obj["url"]?.jsonPrimitive?.content ?: (this@apply.url ?: "")
+                                        val h = obj["html"]?.jsonPrimitive?.content ?: ""
+                                        val entries = collectCookies(this@apply.url, currentUrl, capturedRequests)
+                                        onAutoBuild(u, h, entries, this@apply.settings.userAgentString)
                                     }
                                 }
                             }
@@ -407,6 +417,47 @@ fun BrowserScreen(
             factory = { webView },
             modifier = Modifier.weight(1f).fillMaxWidth(),
         )
+
+        // Live Recorder & 1-Tap Auto-Build Strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(StudioSurface)
+                .border(width = 0.5.dp, color = StudioBorder)
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "Auto-Recorder",
+                    fontSize = 10.sp,
+                    color = StudioMuted,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    "APIs: $capturedApiCount  ·  Streams: $capturedStreamCount  ·  Cookies: $cookiesCount",
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = if (capturedApiCount > 0 || capturedStreamCount > 0) StudioSuccess else StudioSubtext,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Button(
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    webView.evaluateJavascript("window.__xstudioSnapshot && window.__xstudioSnapshot('autobuild');", null)
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = StudioBlack),
+                shape = RoundedCornerShape(8.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            ) {
+                Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("Auto-Build", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
     }
 
     // Touch Pick Confirmation Sheet
@@ -538,6 +589,37 @@ fun BrowserScreen(
             }
         }
     }
+}
+
+private fun collectCookies(
+    activeUrl: String?,
+    fallbackUrl: String,
+    capturedRequests: List<CapturedRequest>,
+): List<CookieEntry> {
+    val cm = CookieManager.getInstance()
+    cm.flush()
+    val hosts = buildSet {
+        activeUrl?.takeIf { it.isNotBlank() }?.let { add(it) }
+        if (fallbackUrl.isNotBlank()) add(fallbackUrl)
+        capturedRequests.filter { it.isCrossDomain && it.origin.isNotBlank() }.take(8).forEach { add(it.origin) }
+    }
+    val entries = mutableListOf<CookieEntry>()
+    for (hostUrl in hosts) {
+        val raw = cm.getCookie(hostUrl).orEmpty()
+        raw.split(";").forEach { pair ->
+            val idx = pair.indexOf('=')
+            if (idx > 0) {
+                entries.add(
+                    CookieEntry(
+                        url = hostUrl,
+                        name = pair.substring(0, idx).trim(),
+                        value = pair.substring(idx + 1).trim(),
+                    ),
+                )
+            }
+        }
+    }
+    return entries
 }
 
 private fun normalizeUrl(raw: String): String {
