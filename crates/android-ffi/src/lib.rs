@@ -69,11 +69,44 @@ pub fn core_version() -> String {
 }
 
 pub fn core_starter_blueprint(media_type_str: &str) -> Result<String, String> {
-    let bp = match media_type_str.trim().to_lowercase().as_str() {
+    let mut bp = match media_type_str.trim().to_lowercase().as_str() {
         "manga" => example_manga_blueprint(),
         "novel" => example_novel_blueprint(),
-        _ => example_anime_blueprint(),
+        _ => {
+            let mut anime = example_anime_blueprint();
+            if let Some(pop) = anime.feeds.popular.clone() {
+                anime.feeds.search = Some(aniyomi_blueprint::SearchConfig {
+                    pipeline: vec![
+                        aniyomi_blueprint::PipelineStep::HttpRequest {
+                            id: None,
+                            method: aniyomi_blueprint::HttpMethod::Get,
+                            url: "{{baseUrl}}/search?q={{urlEncodedQuery}}&page={{page}}".into(),
+                            query: BTreeMap::new(),
+                            headers: BTreeMap::new(),
+                            body: aniyomi_blueprint::RequestBody::None,
+                            save_as: "html".into(),
+                        },
+                        aniyomi_blueprint::PipelineStep::ExtractHtml {
+                            id: None,
+                            source_var: "html".into(),
+                            item_selector: Some("div.anime-card".into()),
+                            fields: BTreeMap::new(),
+                            single_field: None,
+                            save_as: "items".into(),
+                        },
+                    ],
+                    items_var: "items".into(),
+                    has_next_selector: pop.has_next_selector,
+                    has_next_json_path: None,
+                    pagination: pop.pagination,
+                    fields: pop.fields,
+                    filters: Vec::new(),
+                });
+            }
+            anime
+        }
     };
+    let _ = &mut bp;
     Ok(ok_json(bp))
 }
 

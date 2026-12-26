@@ -509,13 +509,19 @@ pub fn friendly_stage_hint(stage: &str, detail: &str) -> String {
     if low.contains("502") || low.contains("504") || low.contains("bad gateway") || low.contains("522") || low.contains("524") {
         return "The website's origin server appears down (502/504/52x). This is not a selector bug — retry later or switch mirror.".into();
     }
+    if low.contains("405") {
+        return "The site rejected the request method (HTTP 405 — usually POST sent to a GET/SPA page). Reset search to GET, or open the site in Browser, search once, and pick the captured API.".into();
+    }
+    if low.contains("404") {
+        return "Page not found (HTTP 404). Open the site in Browser, navigate to the real listing/search page, and scan or copy that URL.".into();
+    }
     if low.contains("403") || low.contains("401") || low.contains("cloudflare") {
         return "The site blocked the request (403/401). Open the site in the built-in browser, pass any check or login, tap Sync, then retry.".into();
     }
     if low.contains("0 items") || low.contains("empty") || low.contains("did not find") {
         return match stage {
             "popular" | "latest" | "search" => {
-                "No series cards matched your selector. Open a listing page in the built-in browser, tap Pick, and tap one series card.".into()
+                "No series cards matched via plain HTTP. If the site uses JavaScript (React/Vite/SPA), open Browser, wait for cards to load, and tap a captured JSON API or Scan DOM.".into()
             }
             "details" => {
                 "Title or cover wasn't found. Open a specific anime/manga/novel info page in the built-in browser and Pick the title and synopsis.".into()

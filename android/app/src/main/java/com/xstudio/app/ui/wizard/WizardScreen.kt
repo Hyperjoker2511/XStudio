@@ -21,10 +21,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Api
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.HealthAndSafety
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PlayArrow
@@ -49,13 +52,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.xstudio.app.core.CapturedRequest
 import com.xstudio.app.core.HealthReport
+import com.xstudio.app.core.PreviewCard
 import com.xstudio.app.core.SiteDetectionReport
 import com.xstudio.app.ui.theme.StudioBlack
 import com.xstudio.app.ui.theme.StudioBorder
@@ -97,8 +105,11 @@ fun WizardScreen(
     sampleUrl: String,
     detectionReport: SiteDetectionReport?,
     healthReport: HealthReport?,
+    capturedApis: List<CapturedRequest>,
     stagePreviewTitle: String?,
     stagePreviewBody: String?,
+    previewCards: List<PreviewCard>,
+    previewEmptyHint: String?,
     stageError: String?,
     isBusy: Boolean,
     cookiesCount: Int,
@@ -110,6 +121,8 @@ fun WizardScreen(
     onAutoDetect: () -> Unit,
     onApplyDetection: (SiteDetectionReport) -> Unit,
     onSwitchMirror: (newHost: String) -> Unit,
+    onImportApi: (CapturedRequest) -> Unit,
+    onResetSearchToGet: () -> Unit,
     onAutoFillStage: (stage: String) -> Unit,
     onStartPick: (fieldKey: String) -> Unit,
     onTestStage: (stage: String, target: String) -> Unit,
@@ -119,13 +132,14 @@ fun WizardScreen(
 ) {
     val stepLabels = listOf("1. Site", "2. List", "3. Info", "4. Ep/Ch", "5. Build")
     var searchQuery by remember { mutableStateOf("one") }
+    var advancedMode by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(StudioBlack),
     ) {
-        // Stepper Tabs
+        // Stepper Tabs + Simple / Adv Toggle
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -134,6 +148,7 @@ fun WizardScreen(
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             stepLabels.forEachIndexed { idx, label ->
                 val num = idx + 1
@@ -150,9 +165,25 @@ fun WizardScreen(
                         color = if (active) StudioBlack else StudioSubtext,
                         fontSize = 11.sp,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                     )
                 }
+            }
+            Spacer(Modifier.width(4.dp))
+            Surface(
+                color = if (advancedMode) Color(0xFF27272A) else Color.Transparent,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .border(1.dp, if (advancedMode) Color.White else StudioBorder, RoundedCornerShape(8.dp))
+                    .clickable { advancedMode = !advancedMode },
+            ) {
+                Text(
+                    if (advancedMode) "Adv: ON" else "Simple",
+                    color = if (advancedMode) Color.White else StudioMuted,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                )
             }
         }
 
@@ -166,6 +197,12 @@ fun WizardScreen(
             when (step) {
                 1 -> {
                     StudioCard("Target Website") {
+                        Text(
+                            "Paste any site link and tap Auto-Detect. For JavaScript or Cloudflare sites, tap Open Browser.",
+                            fontSize = 11.sp,
+                            color = StudioSubtext,
+                            lineHeight = 15.sp,
+                        )
                         LabeledInput("Website URL", summary.baseUrl, { onUpdateField("meta.baseUrl", it) }, "https://example.com", mono = true)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
@@ -208,64 +245,116 @@ fun WizardScreen(
                         )
                     }
 
-                    StudioCard("Extension Info") {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(Modifier.weight(1.4f)) {
-                                LabeledInput("Name", summary.name, { onUpdateField("meta.name", it) }, "My Site")
-                            }
-                            Box(Modifier.weight(0.6f)) {
-                                LabeledInput("Lang", summary.lang, { onUpdateField("meta.lang", it) }, "en", mono = true)
-                            }
+                    StudioCard("Extension Name") {
+                        LabeledInput("Name", summary.name, { onUpdateField("meta.name", it) }, "My Site")
+                        AdvancedSection("Advanced ID & Language", initiallyExpanded = advancedMode) {
+                            LabeledInput("Language", summary.lang, { onUpdateField("meta.lang", it) }, "en", mono = true)
+                            LabeledInput("Package ID", summary.packageId, { onUpdateField("meta.id", it) }, "eu.kanade...", mono = true)
                         }
-                        LabeledInput("Package ID", summary.packageId, { onUpdateField("meta.id", it) }, "eu.kanade...", mono = true)
                     }
                 }
 
                 2 -> {
-                    StudioCard("Popular / Latest Feed") {
-                        LabeledInput("Feed URL", summary.popularUrl, { onUpdateField("feeds.popular.url", it) }, "{{baseUrl}}/popular?page={{page}}", mono = true)
-                        PickInput("Card Selector", summary.popularItemSel, { onUpdateField("feeds.popular.card", it) }) { onStartPick("feeds.popular.card") }
-                        PickInput("Title Selector", summary.popularTitleSel, { onUpdateField("feeds.popular.title", it) }) { onStartPick("feeds.popular.title") }
-                        PickInput("Link Selector", summary.popularUrlSel, { onUpdateField("feeds.popular.urlSel", it) }) { onStartPick("feeds.popular.url") }
-                        PickInput("Cover Selector", summary.popularCoverSel, { onUpdateField("feeds.popular.cover", it) }) { onStartPick("feeds.popular.cover") }
-                        Button(
-                            onClick = { onTestStage("popular", "") },
-                            enabled = !isBusy,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = StudioBlack),
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(8.dp),
-                        ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Test Popular", fontWeight = FontWeight.SemiBold)
+                    if (capturedApis.isNotEmpty()) {
+                        StudioCard("Captured APIs Found (${capturedApis.size})") {
+                            Text(
+                                "Your browser detected real JSON API data. Tap Use to auto-map it with one click:",
+                                fontSize = 11.sp,
+                                color = StudioSubtext,
+                                lineHeight = 15.sp,
+                            )
+                            capturedApis.take(4).forEach { api ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(StudioBlack, RoundedCornerShape(8.dp))
+                                        .border(1.dp, StudioBorder, RoundedCornerShape(8.dp))
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Default.Api, contentDescription = null, tint = StudioSuccess, modifier = Modifier.size(16.dp))
+                                    Text(
+                                        api.url,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        color = Color.White,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Button(
+                                        onClick = { onImportApi(api) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = StudioBlack),
+                                        shape = RoundedCornerShape(6.dp),
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    ) {
+                                        Text("Use", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    StudioCard("Search") {
-                        LabeledInput("Search URL", summary.searchUrl, { onUpdateField("feeds.search.url", it) }, "{{baseUrl}}/search?q={{urlEncodedQuery}}", mono = true)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    StudioCard("Popular & Search") {
+                        Text(
+                            "Tap Test List to verify cards load. On JavaScript/API sites, open Browser and wait for cards or APIs to appear.",
+                            fontSize = 11.sp,
+                            color = StudioSubtext,
+                            lineHeight = 15.sp,
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { onTestStage("popular", "") },
+                                enabled = !isBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = StudioBlack),
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                if (isBusy) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = StudioBlack)
+                                else Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Test List", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            OutlinedButton(
+                                onClick = { onOpenInBrowser(summary.baseUrl) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp),
+                            ) {
+                                Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Browser", fontSize = 12.sp)
+                            }
+                        }
+
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
                             Box(Modifier.weight(1f)) {
-                                LabeledInput("Test Query", searchQuery, { searchQuery = it }, "one")
+                                LabeledInput("Search Query", searchQuery, { searchQuery = it }, "one")
                             }
                             OutlinedButton(
                                 onClick = { onTestStage("search", searchQuery) },
                                 enabled = !isBusy,
-                                modifier = Modifier.padding(top = 14.dp),
+                                modifier = Modifier.height(50.dp),
                                 shape = RoundedCornerShape(8.dp),
                             ) {
-                                Text("Test", fontSize = 12.sp)
+                                Text("Test Search", fontSize = 12.sp)
                             }
+                        }
+
+                        AdvancedSection("Advanced Selectors & URLs", initiallyExpanded = advancedMode) {
+                            LabeledInput("Feed URL", summary.popularUrl, { onUpdateField("feeds.popular.url", it) }, "{{baseUrl}}/popular?page={{page}}", mono = true)
+                            PickInput("Card Selector", summary.popularItemSel, { onUpdateField("feeds.popular.card", it) }) { onStartPick("feeds.popular.card") }
+                            PickInput("Title Selector", summary.popularTitleSel, { onUpdateField("feeds.popular.title", it) }) { onStartPick("feeds.popular.title") }
+                            PickInput("Link Selector", summary.popularUrlSel, { onUpdateField("feeds.popular.urlSel", it) }) { onStartPick("feeds.popular.url") }
+                            PickInput("Cover Selector", summary.popularCoverSel, { onUpdateField("feeds.popular.cover", it) }) { onStartPick("feeds.popular.cover") }
+                            LabeledInput("Search URL", summary.searchUrl, { onUpdateField("feeds.search.url", it) }, "{{baseUrl}}/search?q={{urlEncodedQuery}}", mono = true)
                         }
                     }
                 }
 
                 3 -> {
-                    StudioCard("Details & Synopsis") {
-                        LabeledInput("Sample Series URL", sampleUrl, onSampleUrlChange, "Auto-fills when browsing a title", mono = true)
-                        PickInput("Title", summary.detailsTitleSel, { onUpdateField("details.title", it) }) { onStartPick("details.title") }
-                        PickInput("Cover", summary.detailsCoverSel, { onUpdateField("details.cover", it) }) { onStartPick("details.cover") }
-                        PickInput("Synopsis", summary.detailsSynopsisSel, { onUpdateField("details.synopsis", it) }) { onStartPick("details.synopsis") }
-                        PickInput("Genres", summary.detailsGenresSel, { onUpdateField("details.genres", it) }) { onStartPick("details.genres") }
+                    StudioCard("Series Info & Synopsis") {
+                        LabeledInput("Sample Series URL", sampleUrl, onSampleUrlChange, "Auto-fills after Test List or browsing", mono = true)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { onAutoFillStage("details") }, enabled = !isBusy, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp)) {
                                 Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(14.dp))
@@ -279,18 +368,21 @@ fun WizardScreen(
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(8.dp),
                             ) {
-                                Text("Test Details", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Test Info", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
+                        }
+                        AdvancedSection("Advanced Selectors", initiallyExpanded = advancedMode) {
+                            PickInput("Title", summary.detailsTitleSel, { onUpdateField("details.title", it) }) { onStartPick("details.title") }
+                            PickInput("Cover", summary.detailsCoverSel, { onUpdateField("details.cover", it) }) { onStartPick("details.cover") }
+                            PickInput("Synopsis", summary.detailsSynopsisSel, { onUpdateField("details.synopsis", it) }) { onStartPick("details.synopsis") }
+                            PickInput("Genres", summary.detailsGenresSel, { onUpdateField("details.genres", it) }) { onStartPick("details.genres") }
                         }
                     }
                 }
 
                 4 -> {
                     StudioCard(if (summary.mediaType == "anime") "Episodes" else "Chapters") {
-                        LabeledInput("Sample Series URL", sampleUrl, onSampleUrlChange, "Auto-fills when browsing a title", mono = true)
-                        PickInput("Row Item Selector", summary.entriesItemSel, { onUpdateField("entries.item", it) }) { onStartPick("entries.item") }
-                        PickInput("Name Selector", summary.entriesNameSel, { onUpdateField("entries.name", it) }) { onStartPick("entries.name") }
-                        PickInput("Link URL Selector", summary.entriesUrlSel, { onUpdateField("entries.url", it) }) { onStartPick("entries.url") }
+                        LabeledInput("Sample Series URL", sampleUrl, onSampleUrlChange, "Auto-fills after Test List or browsing", mono = true)
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("Reverse order (newest-first sites)", style = MaterialTheme.typography.bodySmall, color = StudioSubtext, modifier = Modifier.weight(1f))
                             Switch(checked = summary.reverseEntries, onCheckedChange = onToggleReverse)
@@ -311,6 +403,11 @@ fun WizardScreen(
                                 Text("Test List", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
                         }
+                        AdvancedSection("Advanced Selectors", initiallyExpanded = advancedMode) {
+                            PickInput("Row Item Selector", summary.entriesItemSel, { onUpdateField("entries.item", it) }) { onStartPick("entries.item") }
+                            PickInput("Name Selector", summary.entriesNameSel, { onUpdateField("entries.name", it) }) { onStartPick("entries.name") }
+                            PickInput("Link URL Selector", summary.entriesUrlSel, { onUpdateField("entries.url", it) }) { onStartPick("entries.url") }
+                        }
                     }
                 }
 
@@ -322,14 +419,6 @@ fun WizardScreen(
                             else -> "Video & Servers"
                         },
                     ) {
-                        PickInput("Content / Server Selector", summary.contentSel, { onUpdateField("content.sel", it) }) {
-                            val key = when (summary.mediaType) {
-                                "manga" -> "manga.page"
-                                "novel" -> "novel.content"
-                                else -> "anime.server"
-                            }
-                            onStartPick(key)
-                        }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = { onAutoFillStage("content") }, enabled = !isBusy, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp)) {
                                 Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(14.dp))
@@ -338,6 +427,16 @@ fun WizardScreen(
                             }
                             OutlinedButton(onClick = { onTestStage("content", sampleUrl) }, enabled = !isBusy, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp)) {
                                 Text("Test Content", fontSize = 12.sp)
+                            }
+                        }
+                        AdvancedSection("Advanced Selector", initiallyExpanded = advancedMode) {
+                            PickInput("Content / Server Selector", summary.contentSel, { onUpdateField("content.sel", it) }) {
+                                val key = when (summary.mediaType) {
+                                    "manga" -> "manga.page"
+                                    "novel" -> "novel.content"
+                                    else -> "anime.server"
+                                }
+                                onStartPick(key)
                             }
                         }
                     }
@@ -412,32 +511,87 @@ fun WizardScreen(
                 }
             }
 
-            // Stage Error / Diagnostics Feedback
+            // Stage Error Banner with 1-tap HTTP 405 Fix
             stageError?.let { err ->
                 Surface(
                     color = Color(0xFF231215),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth().border(1.dp, StudioError.copy(alpha = 0.4f), RoundedCornerShape(10.dp)),
                 ) {
-                    Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = StudioError, modifier = Modifier.size(16.dp))
-                        Text(err, color = Color(0xFFFECDD3), fontSize = 11.sp, lineHeight = 16.sp)
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = StudioError, modifier = Modifier.size(16.dp))
+                            Text(err, color = Color(0xFFFECDD3), fontSize = 11.sp, lineHeight = 16.sp)
+                        }
+                        if (err.contains("405")) {
+                            Button(
+                                onClick = onResetSearchToGet,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = StudioBlack),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Fix Search (Switch to GET)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
                     }
                 }
             }
 
-            // Stage Live Preview Output
-            if (!stagePreviewTitle.isNullOrBlank() && !stagePreviewBody.isNullOrBlank()) {
+            // Visual Preview Cards / Friendly Empty State
+            if (!stagePreviewTitle.isNullOrBlank()) {
                 StudioCard(stagePreviewTitle) {
-                    Text(
-                        stagePreviewBody,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 10.sp,
-                        lineHeight = 15.sp,
-                        color = StudioSubtext,
-                        maxLines = 18,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (previewEmptyHint != null) {
+                        Text(previewEmptyHint, fontSize = 11.sp, color = StudioWarning, lineHeight = 16.sp)
+                        OutlinedButton(
+                            onClick = { onOpenInBrowser(summary.baseUrl) },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(8.dp),
+                        ) {
+                            Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open in Browser & Capture API", fontSize = 12.sp)
+                        }
+                    }
+                    previewCards.forEach { card ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(StudioBlack, RoundedCornerShape(8.dp))
+                                .border(1.dp, StudioBorder, RoundedCornerShape(8.dp))
+                                .padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (!card.cover.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = card.cover,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(width = 40.dp, height = 56.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(StudioSurface),
+                                )
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(card.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                if (card.subtitle.isNotBlank()) {
+                                    Text(card.subtitle, color = StudioMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                    }
+                    if (!stagePreviewBody.isNullOrBlank()) {
+                        Text(
+                            stagePreviewBody,
+                            fontFamily = if (previewCards.isEmpty()) FontFamily.Monospace else FontFamily.SansSerif,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = StudioSubtext,
+                            maxLines = 14,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -481,6 +635,40 @@ fun WizardScreen(
                 ) {
                     Text(if (summary.mediaType == "novel") "Export JS" else "Ship APK", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdvancedSection(
+    title: String,
+    initiallyExpanded: Boolean,
+    content: @Composable () -> Unit,
+) {
+    var expanded by remember(initiallyExpanded) { mutableStateOf(initiallyExpanded) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(StudioBlack)
+                .border(1.dp, StudioBorder, RoundedCornerShape(8.dp))
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(title, fontSize = 11.sp, color = StudioSubtext, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Icon(
+                if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = null,
+                tint = StudioMuted,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        if (expanded) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                content()
             }
         }
     }
@@ -542,7 +730,7 @@ private fun DiagnosisCard(
             OutlinedButton(onClick = onOpenBrowser, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp)) {
                 Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Open in Browser & Sync", fontSize = 11.sp)
+                Text("Open in Browser & Capture API", fontSize = 11.sp)
             }
         }
 

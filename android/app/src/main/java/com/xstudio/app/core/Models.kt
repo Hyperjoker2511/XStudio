@@ -145,3 +145,11 @@ data class GeneratedProject(
     val content: String = "",
     val files: Map<String, String> = emptyMap(),
 )
+
+data class PreviewCard(
+    val title: String,
+    val subtitle: String = "",
+    val url: String = "",
+    val cover: String? = null,
+)
+

@@ -67,10 +67,13 @@ class MainActivity : ComponentActivity() {
             val pickerField by vm.pickerField.collectAsState()
             val cookies by vm.cookies.collectAsState()
             val captured by vm.capturedRequests.collectAsState()
+            val capturedApis by vm.capturedApis.collectAsState()
             val detection by vm.detectionReport.collectAsState()
             val health by vm.healthReport.collectAsState()
             val previewTitle by vm.stagePreviewTitle.collectAsState()
             val previewBody by vm.stagePreviewBody.collectAsState()
+            val previewCards by vm.previewCards.collectAsState()
+            val previewEmptyHint by vm.previewEmptyHint.collectAsState()
             val stageError by vm.stageError.collectAsState()
             val isBusy by vm.isBusy.collectAsState()
             val ghUser by vm.gitHubUser.collectAsState()
@@ -124,8 +127,11 @@ class MainActivity : ComponentActivity() {
                                 sampleUrl = sampleUrl,
                                 detectionReport = detection,
                                 healthReport = health,
+                                capturedApis = capturedApis,
                                 stagePreviewTitle = previewTitle,
                                 stagePreviewBody = previewBody,
+                                previewCards = previewCards,
+                                previewEmptyHint = previewEmptyHint,
                                 stageError = stageError,
                                 isBusy = isBusy,
                                 cookiesCount = cookies.size,
@@ -137,6 +143,8 @@ class MainActivity : ComponentActivity() {
                                 onAutoDetect = vm::autoDetectCurrentUrl,
                                 onApplyDetection = vm::applyDetection,
                                 onSwitchMirror = vm::switchMirror,
+                                onImportApi = vm::importCapturedRequest,
+                                onResetSearchToGet = vm::resetSearchToGet,
                                 onAutoFillStage = vm::autoFillStage,
                                 onStartPick = vm::startPick,
                                 onTestStage = vm::testStage,

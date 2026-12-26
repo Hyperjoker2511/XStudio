@@ -14,6 +14,7 @@ import com.xstudio.app.core.CookieEntry
 import com.xstudio.app.core.GitHubUser
 import com.xstudio.app.core.HealthReport
 import com.xstudio.app.core.PickedElement
+import com.xstudio.app.core.PreviewCard
 import com.xstudio.app.core.SavedSiteRecord
 import com.xstudio.app.core.SiteDetectionReport
 import com.xstudio.app.core.XStudioNative
@@ -86,6 +87,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _capturedRequests = MutableStateFlow<List<CapturedRequest>>(emptyList())
     val capturedRequests: StateFlow<List<CapturedRequest>> = _capturedRequests.asStateFlow()
 
+    private val _capturedApis = MutableStateFlow<List<CapturedRequest>>(emptyList())
+    val capturedApis: StateFlow<List<CapturedRequest>> = _capturedApis.asStateFlow()
+
     private val _detectionReport = MutableStateFlow<SiteDetectionReport?>(null)
     val detectionReport: StateFlow<SiteDetectionReport?> = _detectionReport.asStateFlow()
 
@@ -97,6 +101,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _stagePreviewBody = MutableStateFlow<String?>(null)
     val stagePreviewBody: StateFlow<String?> = _stagePreviewBody.asStateFlow()
+
+    private val _previewCards = MutableStateFlow<List<PreviewCard>>(emptyList())
+    val previewCards: StateFlow<List<PreviewCard>> = _previewCards.asStateFlow()
+
+    private val _previewEmptyHint = MutableStateFlow<String?>(null)
+    val previewEmptyHint: StateFlow<String?> = _previewEmptyHint.asStateFlow()
 
     private val _stageError = MutableStateFlow<String?>(null)
     val stageError: StateFlow<String?> = _stageError.asStateFlow()
@@ -164,6 +174,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _stageError.value = null
         _stagePreviewTitle.value = null
         _stagePreviewBody.value = null
+        _previewCards.value = emptyList()
+        _previewEmptyHint.value = null
         if (switchTab) _activeTab.value = 1
     }
 
@@ -214,11 +226,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun onCapturedRequest(req: CapturedRequest) {
         val cur = _capturedRequests.value
         if (cur.any { it.url == req.url && it.method == req.method }) return
-        _capturedRequests.value = (listOf(req) + cur).take(120)
+        val next = (listOf(req) + cur).take(120)
+        _capturedRequests.value = next
+        _capturedApis.value = next.filter { looksLikeCatalogJsonApi(it) }.take(8)
     }
 
     fun clearRequests() {
         _capturedRequests.value = emptyList()
+        _capturedApis.value = emptyList()
     }
 
     fun syncCookies(list: List<CookieEntry>, ua: String) {
@@ -255,9 +270,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _isBusy.value = true
         _stageError.value = null
         try {
+            _browserUrl.value = url
+            if (isEpisodeOrChapterUrl(url)) {
+                _sampleUrl.value = url
+                _activeTab.value = 1
+                _wizardStep.value = 5
+                _stageError.value = "You scanned a watch/chapter page — saved it as your Sample URL for Step 5. To scan the catalog list, open the site's home/listing page and tap Scan DOM."
+                AppLogger.info("DOM", "Saved episode/chapter sample URL: $url")
+                return@launch
+            }
             val rep = XStudioNative.autoDetectHtml(url, html, 200)
             _detectionReport.value = rep
-            _browserUrl.value = url
             _activeTab.value = 1
             AppLogger.info("DOM", "Scanned ${html.length} chars — ${rep.matchedCardsCount} card(s)")
         } catch (e: Exception) {
@@ -298,21 +321,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (rep.lang.isNotBlank()) meta["lang"] = JsonPrimitive(rep.lang)
             root["meta"] = JsonObject(meta)
 
+            val feedUrlCandidate = rep.nextPageUrlTemplate
+                ?.takeUnless { isEpisodeOrChapterUrl(it) }
+                ?: if (isEpisodeOrChapterUrl(scanned)) origin else scanned
+
             val feeds = root["feeds"]?.jsonObject?.toMutableMap() ?: mutableMapOf()
             val pop = feeds["popular"]?.jsonObject?.toMutableMap() ?: mutableMapOf()
-            val pipe = pop["pipeline"]?.jsonArray?.toMutableList() ?: mutableListOf()
             if (rep.popularSelector != null) {
-                for (i in pipe.indices) {
-                    val step = pipe[i].jsonObject.toMutableMap()
-                    if (step["type"]?.jsonPrimitive?.content == "http_request") {
-                        step["url"] = JsonPrimitive(rep.nextPageUrlTemplate ?: scanned)
-                        pipe[i] = JsonObject(step)
-                    } else if (step["type"]?.jsonPrimitive?.content == "extract_html") {
-                        step["itemSelector"] = JsonPrimitive(rep.popularSelector)
-                        pipe[i] = JsonObject(step)
-                    }
+                pop["pipeline"] = buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("type", "http_request")
+                            put("method", "GET")
+                            put("url", feedUrlCandidate)
+                            put("saveAs", "html")
+                        },
+                    )
+                    add(
+                        buildJsonObject {
+                            put("type", "extract_html")
+                            put("sourceVar", "html")
+                            put("itemSelector", rep.popularSelector)
+                            put("saveAs", "items")
+                        },
+                    )
                 }
-                pop["pipeline"] = JsonArray(pipe)
+                pop["itemsVar"] = JsonPrimitive("items")
                 pop["fields"] = buildJsonObject {
                     put("title", buildJsonObject { put("selector", rep.titleSelector ?: "a"); put("transforms", trimTransform()) })
                     put("url", buildJsonObject { put("selector", rep.urlSelector ?: "a"); put("attr", "href"); put("transforms", prependBaseTransform()) })
@@ -325,10 +359,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 feeds["latest"] = JsonObject(pop)
             } else if (rep.scriptSelector != null && rep.scriptItemsPath != null) {
                 pop["pipeline"] = buildJsonArray {
-                    add(buildJsonObject { put("type", "http_request"); put("method", "GET"); put("url", scanned); put("saveAs", "page") })
+                    add(buildJsonObject { put("type", "http_request"); put("method", "GET"); put("url", feedUrlCandidate); put("saveAs", "page") })
                     add(buildJsonObject { put("type", "extract_script_json"); put("sourceVar", "page"); put("scriptSelector", rep.scriptSelector); put("captureGroup", 1); put("saveAs", "ssr_json") })
                     add(buildJsonObject { put("type", "extract_json"); put("sourceVar", "ssr_json"); put("itemsPath", rep.scriptItemsPath); put("saveAs", "items") })
                 }
+                pop["itemsVar"] = JsonPrimitive("items")
                 pop["fields"] = buildJsonObject {
                     put("title", buildJsonObject { put("jsonPath", rep.scriptTitlePath ?: "$.title"); put("transforms", trimTransform()) })
                     put("url", buildJsonObject { put("jsonPath", rep.scriptUrlPath ?: "$.url"); put("transforms", prependBaseTransform()) })
@@ -339,27 +374,40 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 feeds["popular"] = JsonObject(pop)
                 feeds["latest"] = JsonObject(pop)
             }
-            rep.searchUrlTemplate?.let { tpl ->
-                val search = feeds["search"]?.jsonObject?.toMutableMap() ?: mutableMapOf()
-                val spipe = search["pipeline"]?.jsonArray?.toMutableList() ?: mutableListOf()
-                for (i in spipe.indices) {
-                    val s = spipe[i].jsonObject.toMutableMap()
-                    if (s["type"]?.jsonPrimitive?.content == "http_request") {
-                        s["url"] = JsonPrimitive(tpl)
-                        spipe[i] = JsonObject(s)
-                    } else if (s["type"]?.jsonPrimitive?.content == "extract_html" && rep.popularSelector != null) {
-                        s["itemSelector"] = JsonPrimitive(rep.popularSelector)
-                        spipe[i] = JsonObject(s)
-                    }
-                }
-                search["pipeline"] = JsonArray(spipe)
-                pop["fields"]?.let { search["fields"] = it }
-                feeds["search"] = JsonObject(search)
+
+            // Always reset search to GET + HTML extraction when HTML selectors are detected (avoids HTTP 405 from starter POST)
+            val safeSearchUrl = (rep.searchUrlTemplate ?: "$origin/search?q={{urlEncodedQuery}}&page={{page}}")
+                .replace("{{query}}", "{{urlEncodedQuery}}")
+            val search = feeds["search"]?.jsonObject?.toMutableMap() ?: mutableMapOf()
+            search["pipeline"] = buildJsonArray {
+                add(
+                    buildJsonObject {
+                        put("type", "http_request")
+                        put("method", "GET")
+                        put("url", safeSearchUrl)
+                        put("saveAs", "html")
+                    },
+                )
+                add(
+                    buildJsonObject {
+                        put("type", "extract_html")
+                        put("sourceVar", "html")
+                        put("itemSelector", rep.popularSelector ?: "div.item")
+                        put("saveAs", "items")
+                    },
+                )
             }
+            search["itemsVar"] = JsonPrimitive("items")
+            search.remove("hasNextJsonPath")
+            pop["fields"]?.let { search["fields"] = it }
+            feeds["search"] = JsonObject(search)
+
             root["feeds"] = JsonObject(feeds)
             rep.sampleItemUrl?.let { _sampleUrl.value = it }
         }
         saveBlueprint(updated, createSnapshot = true)
+        _previewCards.value = emptyList()
+        _previewEmptyHint.value = null
         _wizardStep.value = 2
     }
 
@@ -458,12 +506,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun importCapturedRequest(req: CapturedRequest) {
         val bp = _activeBlueprint.value ?: return
         val updated = mutateJson(bp) { root ->
-            val reqStep = buildJsonObject {
-                put("type", "http_request")
-                put("method", req.method)
-                put("url", req.url)
-                put("saveAs", "api_resp")
-            }
             if (req.kind == "media" && _summary.value.mediaType == "anime") {
                 val content = root["content"]?.jsonObject?.toMutableMap() ?: return@mutateJson
                 val anime = content["anime"]?.jsonObject?.toMutableMap() ?: return@mutateJson
@@ -473,17 +515,122 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 content["anime"] = JsonObject(anime)
                 root["content"] = JsonObject(content)
-            } else if (_wizardStep.value <= 2) {
+            } else {
+                val mapped = inferJsonCatalogMapping(req.responsePreview)
                 val feeds = root["feeds"]?.jsonObject?.toMutableMap() ?: return@mutateJson
-                val pop = feeds["popular"]?.jsonObject?.toMutableMap() ?: return@mutateJson
-                pop["pipeline"] = buildJsonArray { add(reqStep) }
+                val pop = feeds["popular"]?.jsonObject?.toMutableMap() ?: mutableMapOf()
+                pop["pipeline"] = buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("type", "http_request")
+                            put("method", req.method.ifBlank { "GET" })
+                            put("url", req.url)
+                            put("saveAs", "api_resp")
+                        },
+                    )
+                    if (mapped != null) {
+                        add(
+                            buildJsonObject {
+                                put("type", "extract_json")
+                                put("sourceVar", "api_resp")
+                                put("itemsPath", mapped.itemsPath)
+                                put("saveAs", "items")
+                            },
+                        )
+                    }
+                }
+                pop["itemsVar"] = JsonPrimitive(if (mapped != null) "items" else "api_resp")
+                if (mapped != null) {
+                    pop["fields"] = buildJsonObject {
+                        put("title", buildJsonObject { put("jsonPath", mapped.titlePath); put("transforms", trimTransform()) })
+                        put("url", buildJsonObject { put("jsonPath", mapped.urlPath); put("transforms", prependBaseTransform()) })
+                        mapped.coverPath?.let {
+                            put("cover", buildJsonObject { put("jsonPath", it); put("transforms", prependBaseTransform()) })
+                        }
+                    }
+                    pop.remove("hasNextSelector")
+                }
                 feeds["popular"] = JsonObject(pop)
+                feeds["latest"] = JsonObject(pop)
+                if (req.url.contains("?")) {
+                    val searchGuess = req.url
+                        .replace(Regex("([?&](q|query|keyword|search)=)[^&]*"), "$1{{urlEncodedQuery}}")
+                    if (searchGuess != req.url) {
+                        val search = feeds["search"]?.jsonObject?.toMutableMap() ?: mutableMapOf()
+                        search["pipeline"] = buildJsonArray {
+                            add(
+                                buildJsonObject {
+                                    put("type", "http_request")
+                                    put("method", "GET")
+                                    put("url", searchGuess)
+                                    put("saveAs", "api_resp")
+                                },
+                            )
+                            if (mapped != null) {
+                                add(
+                                    buildJsonObject {
+                                        put("type", "extract_json")
+                                        put("sourceVar", "api_resp")
+                                        put("itemsPath", mapped.itemsPath)
+                                        put("saveAs", "items")
+                                    },
+                                )
+                            }
+                        }
+                        search["itemsVar"] = JsonPrimitive("items")
+                        pop["fields"]?.let { search["fields"] = it }
+                        feeds["search"] = JsonObject(search)
+                    }
+                }
                 root["feeds"] = JsonObject(feeds)
             }
         }
-        saveBlueprint(updated)
-        AppLogger.info("Network", "Wired ${req.method} ${req.url} into Step ${_wizardStep.value}")
+        saveBlueprint(updated, createSnapshot = true)
+        _stageError.value = null
+        _previewEmptyHint.value = null
+        AppLogger.info("Network", "Auto-mapped ${req.method} ${req.url} into blueprint")
+        _wizardStep.value = 2
         _activeTab.value = 1
+    }
+
+    fun resetSearchToGet() {
+        val bp = _activeBlueprint.value ?: return
+        val origin = _summary.value.baseUrl.trimEnd('/')
+        val currentSearchUrl = _summary.value.searchUrl
+            .ifBlank { "$origin/search?q={{urlEncodedQuery}}&page={{page}}" }
+            .replace("{{query}}", "{{urlEncodedQuery}}")
+        val cardSel = _summary.value.popularItemSel.ifBlank { "div.item" }
+        val updated = mutateJson(bp) { root ->
+            val feeds = root["feeds"]?.jsonObject?.toMutableMap() ?: return@mutateJson
+            val pop = feeds["popular"]?.jsonObject
+            val search = feeds["search"]?.jsonObject?.toMutableMap() ?: mutableMapOf()
+            search["pipeline"] = buildJsonArray {
+                add(
+                    buildJsonObject {
+                        put("type", "http_request")
+                        put("method", "GET")
+                        put("url", currentSearchUrl)
+                        put("saveAs", "html")
+                    },
+                )
+                add(
+                    buildJsonObject {
+                        put("type", "extract_html")
+                        put("sourceVar", "html")
+                        put("itemSelector", cardSel)
+                        put("saveAs", "items")
+                    },
+                )
+            }
+            search["itemsVar"] = JsonPrimitive("items")
+            search.remove("hasNextJsonPath")
+            pop?.get("fields")?.let { search["fields"] = it }
+            feeds["search"] = JsonObject(search)
+            root["feeds"] = JsonObject(feeds)
+        }
+        saveBlueprint(updated)
+        _stageError.value = null
+        AppLogger.info("Search", "Reset search request to GET $currentSearchUrl")
     }
 
     fun updateField(field: String, value: String) {
@@ -496,10 +643,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     root["meta"] = JsonObject(m)
                 }
                 "feeds.popular.url" -> updateHttpUrl(root, listOf("feeds", "popular", "pipeline"), value)
-                "feeds.search.url" -> updateHttpUrl(root, listOf("feeds", "search", "pipeline"), value)
+                "feeds.search.url" -> updateHttpUrl(root, listOf("feeds", "search", "pipeline"), value, forceGetIfQuery = true)
                 "feeds.popular.card" -> updateExtractSel(root, listOf("feeds", "popular", "pipeline"), value)
                 "feeds.popular.title" -> updateNestedFieldSel(root, listOf("feeds", "popular", "fields"), "title", value)
-                "feeds.popular.urlSel", "feeds.popular.url" -> updateNestedFieldSel(root, listOf("feeds", "popular", "fields"), "url", value, "href")
+                "feeds.popular.urlSel" -> updateNestedFieldSel(root, listOf("feeds", "popular", "fields"), "url", value, "href")
                 "feeds.popular.cover" -> updateNestedFieldSel(root, listOf("feeds", "popular", "fields"), "cover", value, "data-src|data-lazy-src|src|srcset")
                 "details.title" -> updateNestedFieldSel(root, listOf("details", "fields"), "title", value)
                 "details.cover" -> updateNestedFieldSel(root, listOf("details", "fields"), "cover", value, "data-src|data-lazy-src|src|srcset")
@@ -546,10 +693,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val bp = _activeBlueprint.value ?: return@launch
         _isBusy.value = true
         _stageError.value = null
+        _previewCards.value = emptyList()
+        _previewEmptyHint.value = null
+        _stagePreviewBody.value = null
         try {
             val out = XStudioNative.previewStage(bp, stage, target, 1, _cookies.value)
-            _stagePreviewTitle.value = "Preview: ${stage.uppercase()}"
-            _stagePreviewBody.value = out.toString().take(2500)
+            val parsed = parseStagePreview(stage, out)
+            _stagePreviewTitle.value = parsed.title
+            _previewCards.value = parsed.cards
+            _stagePreviewBody.value = parsed.textBody
+            _previewEmptyHint.value = parsed.emptyHint
+            if (parsed.cards.isNotEmpty() && stage in listOf("popular", "latest", "search") && _sampleUrl.value.isBlank()) {
+                _sampleUrl.value = parsed.cards.first().url
+            }
         } catch (e: Exception) {
             _stageError.value = e.message
             AppLogger.error("Preview", "$stage failed: ${e.message}")
@@ -788,7 +944,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return JsonObject(map).toString()
     }
 
-    private fun updateHttpUrl(root: MutableMap<String, JsonElement>, path: List<String>, url: String) {
+    private fun updateHttpUrl(
+        root: MutableMap<String, JsonElement>,
+        path: List<String>,
+        url: String,
+        forceGetIfQuery: Boolean = false,
+    ) {
         if (path.size != 3) return
         val feeds = root[path[0]]?.jsonObject?.toMutableMap() ?: return
         val stage = feeds[path[1]]?.jsonObject?.toMutableMap() ?: return
@@ -796,7 +957,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         for (i in pipe.indices) {
             val s = pipe[i].jsonObject.toMutableMap()
             if (s["type"]?.jsonPrimitive?.content == "http_request") {
-                s["url"] = JsonPrimitive(url)
+                val safeUrl = if (forceGetIfQuery) url.replace("{{query}}", "{{urlEncodedQuery}}") else url
+                s["url"] = JsonPrimitive(safeUrl)
+                if (forceGetIfQuery && (safeUrl.contains("?") || safeUrl.contains("{{urlEncodedQuery}}"))) {
+                    s["method"] = JsonPrimitive("GET")
+                    s["body"] = buildJsonObject { put("type", "none") }
+                }
                 pipe[i] = JsonObject(s)
                 break
             }
@@ -915,6 +1081,132 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 contentSel = contentSel,
             )
         }.getOrDefault(WizardSummary())
+    }
+
+    private data class JsonCatalogMapping(
+        val itemsPath: String,
+        val titlePath: String,
+        val urlPath: String,
+        val coverPath: String?,
+    )
+
+    private data class ParsedStagePreview(
+        val title: String,
+        val cards: List<PreviewCard> = emptyList(),
+        val textBody: String? = null,
+        val emptyHint: String? = null,
+    )
+
+    private fun isEpisodeOrChapterUrl(url: String): Boolean {
+        val path = runCatching { URI(url).path.orEmpty() }.getOrDefault(url).lowercase()
+        return Regex("/(watch|episode|ep|chapter|read)/").containsMatchIn(path)
+    }
+
+    private fun looksLikeCatalogJsonApi(req: CapturedRequest): Boolean {
+        if (req.kind != "fetch") return false
+        val body = req.responsePreview?.trim().orEmpty()
+        if (!body.startsWith("{") && !body.startsWith("[")) return false
+        return inferJsonCatalogMapping(body) != null
+    }
+
+    private fun inferJsonCatalogMapping(raw: String?): JsonCatalogMapping? {
+        if (raw.isNullOrBlank()) return null
+        val root = runCatching { XStudioNative.json.parseToJsonElement(raw) }.getOrNull() ?: return null
+        val candidates = mutableListOf<Pair<String, JsonArray>>()
+        if (root is JsonArray) {
+            candidates.add("\$[*]" to root)
+        } else if (root is JsonObject) {
+            listOf("data", "results", "items", "animes", "anime", "manga", "novels", "list", "records", "media").forEach { key ->
+                val v = root[key]
+                if (v is JsonArray) candidates.add("\$.$key[*]" to v)
+                else if (v is JsonObject) {
+                    listOf("results", "items", "animes", "list", "records", "media", "data").forEach { sub ->
+                        val sv = v[sub]
+                        if (sv is JsonArray) candidates.add("\$.$key.$sub[*]" to sv)
+                    }
+                }
+            }
+        }
+        val (path, arr) = candidates.firstOrNull { (_, a) ->
+            a.isNotEmpty() && a.first() is JsonObject && (a.first() as JsonObject).keys.size >= 2
+        } ?: return null
+        val sample = arr.first() as JsonObject
+        val titleKey = listOf("title", "name", "englishTitle", "english", "romaji", "title_english", "name_en")
+            .firstOrNull { sample.containsKey(it) } ?: return null
+        val urlKey = listOf("url", "link", "slug", "href", "id", "mal_id")
+            .firstOrNull { sample.containsKey(it) } ?: titleKey
+        val coverKey = listOf("cover", "image", "poster", "thumbnail", "coverImage", "bannerImage", "img", "pic")
+            .firstOrNull { sample.containsKey(it) }
+        return JsonCatalogMapping(
+            itemsPath = path,
+            titlePath = "\$.$titleKey",
+            urlPath = "\$.$urlKey",
+            coverPath = coverKey?.let { "\$.$it" },
+        )
+    }
+
+    private fun parseStagePreview(stage: String, out: JsonElement): ParsedStagePreview {
+        val label = when (stage) {
+            "popular" -> "Popular Feed"
+            "latest" -> "Latest Feed"
+            "search" -> "Search Results"
+            "details" -> "Series Info"
+            "entries" -> "Episodes / Chapters"
+            else -> "Content Preview"
+        }
+        return when (stage) {
+            "popular", "latest", "search" -> {
+                val arr = (out as? JsonObject)?.get("items") as? JsonArray ?: JsonArray(emptyList())
+                val cards = arr.take(12).mapNotNull { el ->
+                    val o = el as? JsonObject ?: return@mapNotNull null
+                    val t = o["title"]?.jsonPrimitive?.content.orEmpty()
+                    val u = o["url"]?.jsonPrimitive?.content.orEmpty()
+                    val c = o["cover"]?.jsonPrimitive?.content
+                    if (t.isBlank() && u.isBlank()) null else PreviewCard(title = t.ifBlank { u }, subtitle = u, url = u, cover = c)
+                }
+                if (cards.isEmpty()) {
+                    ParsedStagePreview(
+                        title = "$label — 0 items",
+                        emptyHint = "No items matched via plain HTTP. This site likely loads cards with JavaScript (React/Vite/SPA) or an API. Open Browser to auto-capture its API or pick cards.",
+                    )
+                } else {
+                    ParsedStagePreview(title = "$label (${arr.size} found)", cards = cards)
+                }
+            }
+            "details" -> {
+                val o = out as? JsonObject
+                val title = o?.get("title")?.jsonPrimitive?.content.orEmpty()
+                val cover = o?.get("cover")?.jsonPrimitive?.content
+                val syn = o?.get("synopsis")?.jsonPrimitive?.content.orEmpty()
+                val genres = (o?.get("genres") as? JsonArray)?.joinToString(", ") { it.jsonPrimitive.content }.orEmpty()
+                if (title.isBlank() && syn.isBlank()) {
+                    ParsedStagePreview(title = label, emptyHint = "No title/synopsis found yet. Open a series info page in Browser and tap Auto-Fill.")
+                } else {
+                    ParsedStagePreview(
+                        title = label,
+                        cards = listOf(PreviewCard(title = title.ifBlank { "Untitled" }, subtitle = genres, cover = cover)),
+                        textBody = syn.take(600).ifBlank { null },
+                    )
+                }
+            }
+            "entries" -> {
+                val arr = out as? JsonArray ?: JsonArray(emptyList())
+                val cards = arr.take(15).mapNotNull { el ->
+                    val o = el as? JsonObject ?: return@mapNotNull null
+                    val n = o["name"]?.jsonPrimitive?.content.orEmpty()
+                    val u = o["url"]?.jsonPrimitive?.content.orEmpty()
+                    PreviewCard(title = n.ifBlank { u }, subtitle = u, url = u)
+                }
+                if (cards.isEmpty()) {
+                    ParsedStagePreview(title = "$label — 0 found", emptyHint = "No episodes/chapters found. Open a series page in Browser where the list is visible and tap Auto-Fill.")
+                } else {
+                    ParsedStagePreview(title = "$label (${arr.size} found)", cards = cards)
+                }
+            }
+            else -> {
+                ParsedStagePreview(title = label, textBody = out.toString().take(1200))
+            }
+        }
     }
 
     private fun trimTransform() = buildJsonArray { add(buildJsonObject { put("op", "trim") }) }
